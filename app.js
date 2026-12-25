@@ -49,7 +49,7 @@
     if (stored) data = normalize(JSON.parse(stored));
   } catch (e) { loadFailed = true; }
 
-  let tab = 'today', day = today(), who = 'me', mode = 'task', rev = 0, syncing = false, syncError = '', syncTimer, moneyOffset = 0, period = 'week', periodOffset = 0;
+  let tab = 'today', day = today(), who = 'me', mode = 'task', goalOffset = 0, rev = 0, syncing = false, syncError = '', syncTimer, moneyOffset = 0, period = 'week', periodOffset = 0;
 
   function save() {
     // Если старые данные не прочитались, не затираем их пустыми.
@@ -112,7 +112,7 @@
 
   /* ---------- Сегодня ---------- */
 
-  const inView = t => !data.friends.length || who === 'me' ? !t.owner || t.shared : who === 'friend' ? t.owner && !t.shared : t.shared;
+  const inView = t => !t.kind && (!data.friends.length || who === 'me' ? !t.owner || t.shared : who === 'friend' ? t.owner && !t.shared : t.shared);
   const openTasks = () => data.tasks.filter(t => !t.done && inView(t));
   const readOnly = t => t.owner && !t.shared;
   const friendName = id => (data.friends.find(f => f.id === id) || {}).name || 'Друг';
@@ -278,6 +278,70 @@
     h += `<h3>Добавить друга</h3><div class="card"><input id="friend-code" placeholder="Код друга" autocapitalize="characters" autocomplete="off">
       <button class="btn primary" data-a="add-friend">Добавить</button></div><button class="link danger" data-a="logout">Выйти из аккаунта</button>`;
     return h;
+  }
+
+  /* ---------- Цели на месяц ---------- */
+
+  const goalMonth = () => C.monthKey(new Date(now().getFullYear(), now().getMonth() + goalOffset, 1));
+
+  function viewGoals() {
+    const key = goalMonth(), m = Number(key.slice(5)) - 1;
+    const goals = data.tasks.filter(t => t.kind === 'goal');
+    const list = goals.filter(t => t.month === key).sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || a.created - b.created);
+    const ready = list.filter(t => t.done).length;
+    let h = `<div class="nav"><button data-a="goal-month" data-d="-1">‹</button><b>${MONTHS[m]} ${key.slice(0, 4)}</b><button data-a="goal-month" data-d="1">›</button></div>`;
+    if (list.length) h += `<div class="progress"><span>${ready === list.length ? 'Все цели выполнены 🎉' : `Выполнено ${ready} из ${list.length}`}</span><i><u style="width:${ready / list.length * 100}%"></u></i></div>`;
+    h += list.length ? '<ul class="card list">' + list.map(t =>
+      `<li class="${t.done ? 'done ' : ''}${t.shared ? 'c-shared' : t.owner ? 'c-friend' : 'c-mine'}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово" ${readOnly(t) ? 'disabled' : ''}></button>
+        <button class="grow" data-a="edit-goal" data-id="${esc(t.id)}" ${readOnly(t) ? 'disabled' : ''}><span class="title">${esc(t.title)}</span>${t.shared ? '<small>общая</small>' : t.owner ? `<small>${esc(friendName(t.owner))}</small>` : ''}</button></li>`).join('') + '</ul>'
+      : '<div class="empty">Целей на этот месяц пока нет.<br>Например: <i>накопить 5000</i> или <i>10 смен в Wolt</i></div>';
+    h += '<button class="add" data-a="new-goal">+ Добавить цель</button>';
+    const left = goals.filter(t => !t.done && t.month < key && !readOnly(t));
+    if (goalOffset === 0 && left.length) h += `<button class="link" data-a="carry-goals">Перенести невыполненные из прошлых месяцев (${left.length})</button>`;
+    return h;
+  }
+
+  function editGoal(itemId) {
+    const old = data.tasks.find(x => x.id === itemId);
+    sheet(old ? 'Цель' : 'Новая цель', field('Чего хочу за месяц', 'title', old ? old.title : '', 'required') +
+      (data.friends.length ? `<label class="tick"><input type="checkbox" name="shared" ${old && old.shared ? 'checked' : ''} ${old && old.owner ? 'disabled' : ''}> Общая с другом</label>` : ''),
+      f => {
+        if (!f.title.trim()) return fail('Напиши цель');
+        const month = old ? old.month : goalMonth();
+        change(old ? 'Сохранено' : 'Цель записана', () => {
+          let row = data.tasks.find(x => x.id === itemId);
+          if (!row) data.tasks.push(row = { id: id(), kind: 'goal', month, done: null, created: Date.now() });
+          row.title = f.title.trim();
+          row.shared = row.owner ? true : data.friends.length ? !!f.shared : !!row.shared;
+        });
+      }, old ? remove('tasks', itemId, 'Цель удалена') : null);
+    if (!old) setTimeout(() => $('#sheet input[name=title]')?.focus(), 50);
+  }
+
+  /* ---------- Общие заметки ---------- */
+
+  function viewNotes() {
+    const notes = data.tasks.filter(t => t.kind === 'note').sort((a, b) => b.updated - a.updated);
+    return '<button class="add" data-a="new-note">+ Новая заметка</button>' + (notes.length
+      ? notes.map(n => `<button class="card note-card" data-a="edit-note" data-id="${esc(n.id)}"><b>${esc(n.title)}</b><span>${esc(n.text)}</span>
+          <small>${esc(n.by || '')}${n.by ? ' · ' : ''}${esc(niceDate(C.dayKey(new Date(n.updated))))}</small></button>`).join('')
+      : `<div class="empty">Здесь общие заметки${data.friends.length ? '' : ': друг увидит их, когда вы соединитесь'}.<br>Списки покупок, идеи, пароль от вайфая.</div>`);
+  }
+
+  function editNote(itemId) {
+    const old = data.tasks.find(x => x.id === itemId);
+    sheet(old ? 'Заметка' : 'Новая заметка', field('Название', 'title', old ? old.title : '') +
+      `<label><span>Текст</span><textarea name="text" rows="9">${esc(old ? old.text : '')}</textarea></label>`,
+      f => {
+        const text = f.text.trim(), title = f.title.trim() || text.split('\n')[0].slice(0, 40);
+        if (!title) return fail('Заметка пустая');
+        change(old ? 'Сохранено' : 'Заметка записана', () => {
+          let row = data.tasks.find(x => x.id === itemId);
+          if (!row) data.tasks.push(row = { id: id(), kind: 'note', created: Date.now() });
+          Object.assign(row, { title, text, shared: true, updated: Date.now(), by: data.me ? data.me.name : '' });
+        });
+      }, old ? remove('tasks', itemId, 'Заметка удалена') : null);
+    if (!old) setTimeout(() => $('#sheet input[name=title]')?.focus(), 50);
   }
 
   /* ---------- Листы редактирования ---------- */
@@ -528,9 +592,9 @@
     if (tab === 'us' && typing && document.activeElement.value) return;
     const n = now();
     const shown = new Date(day + 'T12:00');
-    $('#title').textContent = tab === 'today' ? (day === today() ? 'Сегодня, ' : WD[shown.getDay()] + ', ') + shown.getDate() + ' ' + MONTHS_GEN[shown.getMonth()] : tab === 'money' ? 'Деньги' : tab === 'us' ? 'Мы' : 'Wolt';
-    $('.dock').classList.toggle('no-input', tab === 'us' || tab === 'wolt');
-    $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : tab === 'us' ? viewUs() : viewWolt();
+    $('#title').textContent = tab === 'today' ? (day === today() ? 'Сегодня, ' : WD[shown.getDay()] + ', ') + shown.getDate() + ' ' + MONTHS_GEN[shown.getMonth()] : tab === 'money' ? 'Деньги' : tab === 'us' ? 'Мы' : tab === 'goals' ? 'Цели' : tab === 'notes' ? 'Заметки' : 'Wolt';
+    $('.dock').classList.toggle('no-input', tab !== 'today' && tab !== 'money');
+    $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : tab === 'us' ? viewUs() : tab === 'goals' ? viewGoals() : tab === 'notes' ? viewNotes() : viewWolt();
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   }
 
@@ -558,6 +622,10 @@
     day: el => { day = el.dataset.day; render(); },
     week: el => { day = C.dayKey(C.addDays(new Date(day + 'T12:00'), Number(el.dataset.d))); render(); },
     'new-task': () => editTask(null),
+    'new-goal': () => editGoal(null), 'edit-goal': el => editGoal(el.dataset.id),
+    'new-note': () => editNote(null), 'edit-note': el => editNote(el.dataset.id),
+    'goal-month': el => { goalOffset += Number(el.dataset.d); render(); },
+    'carry-goals': () => change('Перенесено на этот месяц', () => { data.tasks.forEach(t => { if (t.kind === 'goal' && !t.done && t.month < goalMonth() && !readOnly(t)) t.month = goalMonth(); }); }),
     who: el => { who = el.dataset.who; render(); },
     register: () => auth(true),
     'pad-field': el => { pad.field = el.dataset.k; drawPad(); },
