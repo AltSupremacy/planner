@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Планер">
+<meta name="format-detection" content="telephone=no">
+<title>Планер</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" href="./icon-180.png">
+<style>
+:root{--bg:#f2f3f7;--card:#fff;--soft:#e9ebf1;--text:#111318;--muted:#6b7280;--accent:#4f46e5;--plus:#0f8a4b;--bad:#d92d3a;--warn:#a15c00}
+@media (prefers-color-scheme:dark){:root{--bg:#0d0e12;--card:#181a21;--soft:#242732;--text:#f4f5f8;--muted:#9298a8;--accent:#8b83ff;--plus:#45d68a;--bad:#ff6b76;--warn:#ffb84d}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+button,input,.btn{font:inherit;color:inherit;touch-action:manipulation}
+button{background:none;border:0;padding:0;cursor:pointer}
+button:disabled{opacity:.3}
+header,main{max-width:560px;margin:0 auto;padding:0 16px}
+header{display:flex;justify-content:space-between;align-items:center;padding-top:calc(12px + env(safe-area-inset-top))}
+h1{font-size:28px;margin:0}
+h1::first-letter{text-transform:uppercase}
+header button{font-size:24px;width:44px;height:44px;color:var(--muted)}
+main{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
+h2{font-size:22px;margin:6px 0}
+h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:20px 4px 8px}
+h3 em{float:right;font-style:normal;text-transform:none;letter-spacing:0}
+small{display:block;color:var(--muted);font-size:13px}
+i{color:var(--accent);font-style:normal}
+.card{display:block;width:100%;background:var(--card);border-radius:18px;padding:14px 16px;margin:10px 0;text-align:left}
+.hero{text-align:center}
+.hero b{display:block;font-size:40px;line-height:1.2;font-variant-numeric:tabular-nums}
+.hero.bad b{color:var(--bad)}
+.focus{text-align:center;border:2px solid var(--accent);padding:18px 14px}
+.focus h2{font-size:26px;overflow-wrap:anywhere}
+.live,.warn{color:var(--plus);font-weight:600}
+.live b{float:right}
+.warn{color:var(--warn)}
+.btn{display:block;width:100%;min-height:50px;border-radius:14px;background:var(--soft);font-weight:600;margin-top:10px;padding:12px;text-align:center}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.stop{background:var(--bad);color:#fff}
+.btn.big{min-height:84px;font-size:22px}
+.row{display:flex;gap:8px}
+.row .btn{font-size:14px;padding:8px 4px}
+.list{list-style:none;padding:2px 14px}
+.list li{display:flex;align-items:center;gap:12px;min-height:56px;border-bottom:1px solid var(--soft)}
+.list li:last-child{border:0}
+.grow{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;padding:8px 0}
+.done{text-decoration:line-through;color:var(--muted)}
+.check{width:30px;height:30px;flex:none;border-radius:50%;border:2px solid var(--muted)}
+.check.on{background:var(--plus);border-color:var(--plus)}
+.check.on::after{content:"✓";color:#fff}
+.chip{background:var(--accent);color:#fff;border-radius:99px;padding:9px 16px;font-weight:600}
+.habits{display:flex;flex-wrap:wrap;gap:8px}
+.habit{background:var(--card);border-radius:99px;padding:12px 18px;font-weight:600}
+.habit.on{background:var(--plus);color:#fff}
+.link{display:block;margin:6px auto;color:var(--accent);font-weight:600;min-height:44px;padding:8px 12px}
+.danger{color:var(--bad)}
+.empty{text-align:center;color:var(--muted);padding:24px 8px;line-height:1.9}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid .card{margin:0}
+.grid b{font-size:20px}
+.plus{color:var(--plus)}
+em{color:var(--warn);font-style:normal}
+.kv{display:flex;justify-content:space-between;align-items:center;margin:8px 0 0}
+.bar{display:grid;grid-template-columns:1fr auto;margin:8px 0}
+.bar i{grid-column:1/-1;height:6px;border-radius:9px;background:var(--accent)}
+.nav{display:flex;align-items:center;justify-content:space-between;text-align:center}
+.nav button{width:48px;height:48px;font-size:28px;color:var(--accent)}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);background:var(--soft);border-radius:12px;padding:3px;margin-top:14px}
+.seg button{min-height:40px;border-radius:10px;font-size:14px}
+.seg button.on{background:var(--card);font-weight:700}
+.dock{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--soft);padding:8px 12px env(safe-area-inset-bottom)}
+.dock>*{max-width:536px;margin-left:auto;margin-right:auto}
+#preview{display:block;width:100%;text-align:left;color:var(--accent);font-size:14px;font-weight:600;padding:2px 8px 8px}
+#bar{display:flex;gap:8px}
+#bar input{flex:1;min-width:0;height:48px;border-radius:24px;border:0;background:var(--card);padding:0 18px;font-size:17px}
+#bar button{width:48px;height:48px;border-radius:50%;background:var(--accent);color:#fff;font-size:26px;flex:none}
+nav{display:grid;grid-template-columns:repeat(3,1fr);margin-top:4px}
+nav button{min-height:48px;font-size:13px;font-weight:600;color:var(--muted)}
+nav button.on{color:var(--accent)}
+#sheet{position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center}
+#sheet form{width:100%;max-width:560px;max-height:90dvh;overflow:auto;background:var(--bg);border-radius:22px 22px 0 0;padding:12px 18px calc(18px + env(safe-area-inset-bottom))}
+.head{display:flex;justify-content:space-between;align-items:center}
+.head button{font-size:30px;width:44px;height:44px;color:var(--muted)}
+label>span{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+#sheet input:not([type=checkbox]){display:block;width:100%;min-width:0;height:48px;border-radius:12px;border:1px solid var(--soft);background:var(--card);padding:0 12px;font-size:17px;-webkit-appearance:none;appearance:none}
+.tick{display:block;margin-top:14px}
+.tick input{width:20px;height:20px;vertical-align:-4px}
+.error{color:var(--bad)}
+.note{color:var(--muted);font-size:14px;margin:0}
+#toast{position:fixed;z-index:20;left:16px;right:16px;top:calc(8px + env(safe-area-inset-top));max-width:528px;margin:0 auto;background:var(--text);color:var(--bg);border-radius:14px;padding:12px 16px;display:flex;justify-content:space-between;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1;pointer-events:auto}
+#toast button{color:inherit;font-weight:800;text-decoration:underline}
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><button data-a="settings" aria-label="Настройки">⚙︎</button></header>
+<main id="view"></main>
+<div class="dock">
+  <button type="button" id="preview" hidden></button>
+  <form id="bar" autocomplete="off">
+    <input id="quick" placeholder="Дело, трата или доход…" enterkeyhint="done" aria-label="Быстрый ввод">
+    <button aria-label="Добавить">+</button>
+  </form>
+  <nav>
+    <button data-a="tab" data-tab="today">☑︎ Сегодня</button>
+    <button data-a="tab" data-tab="money">◔ Деньги</button>
+    <button data-a="tab" data-tab="wolt">▶︎ Wolt</button>
+  </nav>
+</div>
+<div id="sheet" hidden></div>
+<div id="toast" role="status"></div>
+<script src="./core.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

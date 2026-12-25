@@ -1,0 +1,458 @@
+(function () {
+  'use strict';
+  const C = window.Core;
+  const KEY = 'planner_v1';
+  const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+  const $ = s => document.querySelector(s);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = n => Math.round(n).toLocaleString('ru-RU') + ' kr';
+  const money2 = n => n.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' kr';
+  const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const now = () => new Date();
+  const today = () => C.dayKey(now());
+  const hm = ts => { const d = new Date(ts); return C.pad(d.getHours()) + ':' + C.pad(d.getMinutes()); };
+  const dur = ms => { const m = Math.floor(ms / 60000); return Math.floor(m / 60) + ' ч ' + (m % 60) + ' м'; };
+  const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + C.pad(Math.floor(s / 60) % 60) + ':' + C.pad(s % 60); };
+  const niceDate = key => {
+    if (!key) return 'потом';
+    if (key === today()) return 'сегодня';
+    if (key === C.dayKey(C.addDays(now(), 1))) return 'завтра';
+    if (key === C.dayKey(C.addDays(now(), -1))) return 'вчера';
+    const d = new Date(key + 'T12:00');
+    return WD[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS_GEN[d.getMonth()];
+  };
+
+  /* ---------- Данные ---------- */
+
+  const blank = () => ({ v: 1, tasks: [], habits: [], tx: [], bills: [], shifts: [], active: null, focusUntil: 0,
+    settings: Object.assign({ saveMonthly: 0 }, C.DEFAULT_TAX) });
+
+  function normalize(raw) {
+    const d = blank();
+    if (!raw || typeof raw !== 'object') return d;
+    for (const k of ['tasks', 'habits', 'tx', 'bills', 'shifts']) if (Array.isArray(raw[k])) d[k] = raw[k].filter(x => x && typeof x === 'object');
+    d.active = raw.active && Number(raw.active.start) > 0 ? { start: Number(raw.active.start) } : null;
+    d.focusUntil = Number(raw.focusUntil) || 0;
+    for (const k in d.settings) {
+      const n = Number(raw.settings && raw.settings[k]);
+      if (raw.settings && raw.settings[k] !== undefined && Number.isFinite(n) && n >= 0) d.settings[k] = n;
+    }
+    return d;
+  }
+
+  let data = blank();
+  let loadFailed = false;
+  try {
+    const stored = localStorage.getItem(KEY);
+    if (stored) data = normalize(JSON.parse(stored));
+  } catch (e) { loadFailed = true; }
+
+  let tab = 'today', forced = null, focusSkip = 0, moneyOffset = 0, period = 'week', periodOffset = 0, showLater = false;
+
+  function save() {
+    // Если старые данные не прочитались, не затираем их пустыми.
+    if (loadFailed) { toast('Данные повреждены — сохранение отключено. Восстанови копию в настройках.'); return; }
+    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('Не удалось сохранить: нет места или приватный режим'); }
+  }
+
+  // Любое изменение можно отменить — поэтому нигде нет вопросов «вы уверены?».
+  function change(message, fn) {
+    const before = JSON.stringify(data);
+    fn();
+    save();
+    render();
+    if (message) toast(message, () => { data = JSON.parse(before); save(); render(); });
+  }
+
+  let toastTimer;
+  function toast(text, undo) {
+    const el = $('#toast');
+    el.innerHTML = '<span></span>' + (undo ? '<button>Отменить</button>' : '');
+    el.firstChild.textContent = text;
+    if (undo) el.lastChild.onclick = () => { el.classList.remove('show'); closeSheet(); undo(); };
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), undo ? 5000 : 3000);
+  }
+
+  /* ---------- Сегодня ---------- */
+
+  const openTasks = () => data.tasks.filter(t => !t.done);
+  const dueNow = () => openTasks().filter(t => t.date && t.date <= today())
+    .sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || a.created - b.created);
+
+  function taskRow(t) {
+    const meta = [t.date !== today() ? niceDate(t.date) : '', t.time].filter(Boolean).join(' · ');
+    return `<li><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово"></button>
+      <button class="grow ${t.done ? 'done' : ''}" data-a="edit-task" data-id="${esc(t.id)}">${esc(t.title)}${meta && !t.done ? `<small>${esc(meta)}</small>` : ''}</button></li>`;
+  }
+
+  function viewToday() {
+    const due = dueNow();
+    const safe = C.safeToSpend(data, now());
+    let h = '';
+
+    h += safe
+      ? `<button class="card hero ${safe.today < 0 ? 'bad' : ''}" data-a="tab" data-tab="money"><small>Можно потратить сегодня</small>
+          <b>${money(safe.today)}</b><small>${money(safe.perDay)} в день · до конца месяца ${safe.daysLeft} дн.</small></button>`
+      : `<div class="card hero"><small>Можно потратить сегодня</small><b>—</b><small>Запиши доход (<i>+5000 зп</i>) или смену Wolt</small></div>`;
+
+    if (data.active) h += `<button class="card live" data-a="tab" data-tab="wolt">● Смена идёт <b data-timer="shift">${clock(Date.now() - data.active.start)}</b></button>`;
+
+    if (due.length) {
+      const f = due[focusSkip % due.length];
+      const running = data.focusUntil > Date.now();
+      h += `<div class="card focus"><small>Сейчас одно дело</small><h2>${esc(f.title)}</h2>
+        ${f.time ? `<small>в ${esc(f.time)}</small>` : ''}
+        <button class="btn primary" data-a="toggle" data-id="${esc(f.id)}">✓ Готово</button>
+        <div class="row">
+          <button class="btn" data-a="focus">${running ? `⏱ <span data-timer="focus">${clock(data.focusUntil - Date.now())}</span> · стоп` : '⏱ Начать на 10 мин'}</button>
+          ${due.length > 1 ? '<button class="btn" data-a="skip">Другое</button>' : ''}
+          <button class="btn" data-a="tomorrow" data-id="${esc(f.id)}">→ Завтра</button>
+        </div></div>`;
+    }
+
+    const bills = C.dueBills(data.bills, now(), 3);
+    if (bills.length) h += '<h3>Пора платить</h3><ul class="card list">' + bills.map(x =>
+      `<li><span class="grow">${esc(x.bill.name)}<small>${x.inDays < 0 ? 'просрочено' : x.inDays === 0 ? 'сегодня' : 'через ' + x.inDays + ' дн.'} · ${money2(x.bill.amount)}</small></span>
+       <button class="chip" data-a="pay" data-id="${esc(x.bill.id)}" data-key="${x.key}">Оплатил</button></li>`).join('') + '</ul>';
+
+    if (data.habits.length) h += '<h3>Каждый день</h3><div class="habits">' + data.habits.map(x =>
+      `<button class="habit ${x.last === today() ? 'on' : ''}" data-a="habit" data-id="${esc(x.id)}">${x.last === today() ? '✓ ' : ''}${esc(x.title)}</button>`).join('') + '</div>';
+
+    const focusId = due.length ? due[focusSkip % due.length].id : null;
+    const rest = due.filter(t => t.id !== focusId);
+    const doneToday = data.tasks.filter(t => t.done && C.dayKey(new Date(t.done)) === today());
+    if (rest.length || doneToday.length) h += `<h3>Ещё сегодня${doneToday.length ? ` <em>сделано ${doneToday.length} 🔥</em>` : ''}</h3><ul class="card list">${rest.concat(doneToday).map(taskRow).join('')}</ul>`;
+
+    const later = openTasks().filter(t => !t.date || t.date > today()).sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
+    if (later.length) h += `<button class="link" data-a="later">${showLater ? 'Скрыть' : 'Позже'} (${later.length})</button>` +
+      (showLater ? '<ul class="card list">' + later.map(taskRow).join('') + '</ul>' : '');
+
+    if (!due.length && !doneToday.length) h += `<div class="empty"><b>Всё чисто.</b><br>Напиши внизу что угодно:<br>
+      <i>позвонить врачу завтра в 10</i> — дело<br><i>кофе 35</i> — расход<br><i>+1200 продал велик</i> — доход<br>
+      <i>каждый день таблетки</i> — привычка<br><i>потом разобрать шкаф</i> — без даты</div>`;
+    return h;
+  }
+
+  /* ---------- Деньги ---------- */
+
+  function viewMoney() {
+    const base = new Date(now().getFullYear(), now().getMonth() + moneyOffset, 1);
+    const y = base.getFullYear(), m = base.getMonth();
+    const mm = C.monthMoney(data, y, m);
+    const tx = data.tx.filter(t => t.date.startsWith(C.monthKey(base))).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+    let h = `<div class="nav"><button data-a="month" data-d="-1">‹</button><b>${MONTHS[m]} ${y}</b><button data-a="month" data-d="1" ${moneyOffset >= 0 ? 'disabled' : ''}>›</button></div>
+      <div class="card hero ${mm.left < 0 ? 'bad' : ''}"><small>Осталось</small><b>${money(mm.left)}</b></div>
+      <div class="grid"><div class="card"><small>Доход</small><b class="plus">${money(mm.income)}</b>${mm.wolt ? `<small>из них Wolt ${money(mm.wolt)}</small>` : ''}</div>
+      <div class="card"><small>Расход</small><b>${money(mm.expense)}</b></div></div>`;
+
+    const cats = Object.entries(mm.byCategory).sort((a, b) => b[1] - a[1]);
+    if (cats.length) h += '<h3>Куда уходит</h3><div class="card">' + cats.map(([c, v]) =>
+      `<div class="bar"><span>${esc(c)}</span><span>${money(v)}</span><i style="width:${v / cats[0][1] * 100}%"></i></div>`).join('') + '</div>';
+
+    h += '<h3>Платежи каждый месяц</h3><ul class="card list">' + data.bills.slice().sort((a, b) => a.day - b.day).map(b =>
+      `<li><button class="grow" data-a="edit-bill" data-id="${esc(b.id)}">${esc(b.name)}<small>${b.day}-го числа${(b.paid || []).includes(C.monthKey(now())) ? ' · оплачено ✓' : ''}</small></button><span>${money2(b.amount)}</span></li>`).join('') +
+      '<li><button class="link" data-a="edit-bill">+ Добавить платёж</button></li></ul>';
+
+    h += '<h3>Операции</h3>' + (tx.length ? '<ul class="card list">' + tx.map(t =>
+      `<li><button class="grow" data-a="edit-tx" data-id="${esc(t.id)}">${esc(t.title)}<small>${esc(niceDate(t.date))} · ${esc(t.category)}</small></button>
+       <span class="${t.type === 'income' ? 'plus' : ''}">${t.type === 'income' ? '+' : '−'}${money2(t.amount)}</span></li>`).join('') + '</ul>'
+      : '<div class="empty">Пока пусто. Напиши внизу <i>обед 85</i></div>');
+    return h;
+  }
+
+  /* ---------- Wolt ---------- */
+
+  function periodRange() {
+    const n = now(), y = n.getFullYear(), m = n.getMonth();
+    let from, to;
+    if (period === 'day') { from = C.addDays(n, periodOffset); to = C.addDays(from, 1); }
+    else if (period === 'week') { from = C.addDays(n, -((n.getDay() + 6) % 7) + periodOffset * 7); to = C.addDays(from, 7); }
+    else if (period === 'month') { from = new Date(y, m + periodOffset, 1); to = new Date(y, m + periodOffset + 1, 1); }
+    else {
+      const i = y * 24 + m * 2 + (n.getDate() > 15 ? 1 : 0) + periodOffset;
+      const yy = Math.floor(i / 24), mm = Math.floor((i % 24) / 2), second = i % 2;
+      from = new Date(yy, mm, second ? 16 : 1);
+      to = second ? new Date(yy, mm + 1, 1) : new Date(yy, mm, 16);
+    }
+    return { from, to };
+  }
+
+  function viewWolt() {
+    const n = now();
+    const month = C.monthTax(data.shifts, n.getFullYear(), n.getMonth(), data.settings);
+    const { from, to } = periodRange();
+    const st = C.periodStats(data.shifts, from, to, data.settings);
+    const last = C.addDays(to, -1);
+    const short = d => d.getDate() + ' ' + MONTHS_GEN[d.getMonth()];
+    const label = period === 'day' ? niceDate(C.dayKey(from)) : period === 'month' ? MONTHS[from.getMonth()] + ' ' + from.getFullYear() : short(from) + ' – ' + short(last);
+    const rate = v => v === null ? '—' : money(v) + '/ч';
+    const pending = data.shifts.filter(s => !C.hasAmount(s));
+
+    let h = data.active
+      ? `<div class="card hero live-big"><small>Смена с ${hm(data.active.start)}</small><b data-timer="shift">${clock(Date.now() - data.active.start)}</b>
+          <button class="btn stop" data-a="checkout">■ Check out</button><button class="link" data-a="discard">Отменить смену</button></div>`
+      : `<button class="btn primary big" data-a="checkin">▶ Check in</button>`;
+    if (pending.length) h += `<button class="card warn" data-a="edit-shift" data-id="${esc(pending[0].id)}">Без суммы: ${pending.length}. Нажми и впиши →</button>`;
+
+    h += `<div class="seg">${[['day', 'День'], ['week', 'Неделя'], ['half', 'Полмес.'], ['month', 'Месяц']].map(p =>
+      `<button class="${period === p[0] ? 'on' : ''}" data-a="period" data-p="${p[0]}">${p[1]}</button>`).join('')}</div>
+      <div class="nav"><button data-a="shiftp" data-d="-1">‹</button><b>${label}</b><button data-a="shiftp" data-d="1" ${periodOffset >= 0 ? 'disabled' : ''}>›</button></div>
+      <div class="card hero"><small>Чистыми</small><b class="plus">${money2(st.net)}</b><small>грязными ${money2(st.gross)} · чаевые ${money2(st.tips)}</small></div>
+      <div class="grid"><div class="card"><small>Отработано</small><b>${dur(st.ms)}</b></div>
+      <div class="card"><small>В час чистыми</small><b>${rate(st.netPerHour)}</b><small>грязными ${rate(st.grossPerHour)}</small></div></div>
+      <div class="card"><small>Налоги за ${MONTHS[n.getMonth()].toLowerCase()}</small>
+        <p class="kv"><span>AM-bidrag</span><span>−${money2(month.am)}</span></p><p class="kv"><span>A-skat</span><span>−${money2(month.aSkat)}</span></p>
+        <p class="kv"><span>Fradrag осталось</span><span>${money2(month.fradragLeft)}</span></p></div>`;
+
+    const list = data.shifts.filter(s => s.start >= from.getTime() && s.start < to.getTime()).sort((a, b) => b.start - a.start);
+    h += '<h3>Смены</h3><ul class="card list">' + list.map(s =>
+      `<li><button class="grow" data-a="edit-shift" data-id="${esc(s.id)}">${esc(niceDate(C.dayKey(new Date(s.start))))}<small>${hm(s.start)}–${hm(s.end)} · ${dur(s.end - s.start)}</small></button>
+       <span>${C.hasAmount(s) ? money2(C.shiftGross(s)) : '<em>сумма?</em>'}</span></li>`).join('') +
+      '<li><button class="link" data-a="edit-shift">+ Добавить прошлую смену</button></li></ul>';
+    return h;
+  }
+
+  /* ---------- Листы редактирования ---------- */
+
+  const field = (label, name, value, extra = '') => `<label><span>${label}</span><input name="${name}" value="${esc(value)}" ${extra}></label>`;
+  const num = 'inputmode="decimal" autocomplete="off"';
+  const parseNum = v => { const s = String(v).replace(/\s/g, '').replace(',', '.'); return s === '' ? null : Number(s); };
+  const okNum = v => v !== null && Number.isFinite(v) && v >= 0;
+  const localInput = ts => { const d = new Date(ts); return C.dayKey(d) + 'T' + C.pad(d.getHours()) + ':' + C.pad(d.getMinutes()); };
+  let submitSheet = null, deleteSheet = null;
+
+  function sheet(title, body, onSave, onDelete) {
+    submitSheet = onSave; deleteSheet = onDelete || null;
+    $('#sheet').innerHTML = `<form><div class="head"><h2>${title}</h2><button type="button" data-a="close" aria-label="Закрыть">×</button></div>${body}
+      <p class="error" hidden></p>${onSave ? '<button class="btn primary">Сохранить</button>' : ''}${onDelete ? '<button type="button" class="link danger" data-a="delete">Удалить</button>' : ''}</form>`;
+    $('#toast').classList.remove('show');
+    $('#sheet').hidden = false;
+  }
+  const closeSheet = () => { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; };
+  const fail = text => { const e = $('#sheet .error'); e.textContent = text; e.hidden = false; return false; };
+  const remove = (list, itemId, message) => () => change(message, () => { data[list] = data[list].filter(x => x.id !== itemId); });
+
+  function editTask(itemId) {
+    const t = data.tasks.find(x => x.id === itemId);
+    if (!t) return;
+    sheet('Дело', field('Что сделать', 'title', t.title, 'required') + field('Когда (пусто — потом)', 'date', t.date || '', 'type="date"') + field('Время', 'time', t.time || '', 'type="time"'),
+      f => {
+        if (!f.title.trim()) return fail('Напиши, что сделать');
+        change('Сохранено', () => Object.assign(data.tasks.find(x => x.id === itemId), { title: f.title.trim(), date: f.date || null, time: f.time }));
+      }, remove('tasks', itemId, 'Дело удалено'));
+  }
+
+  function editTx(itemId) {
+    const t = data.tx.find(x => x.id === itemId);
+    if (!t) return;
+    sheet(t.type === 'income' ? 'Доход' : 'Расход', field('Сумма, kr', 'amount', t.amount, num) + field('Название', 'title', t.title) +
+      field('Категория', 'category', t.category) + field('Дата', 'date', t.date, 'type="date" required'),
+      f => {
+        const a = parseNum(f.amount);
+        if (!okNum(a) || !f.date) return fail('Нужны сумма и дата');
+        change('Сохранено', () => Object.assign(data.tx.find(x => x.id === itemId), { amount: a, title: f.title.trim() || t.title, category: f.category.trim() || 'Другое', date: f.date }));
+      }, () => change('Операция удалена', () => {
+        data.tx = data.tx.filter(x => x.id !== itemId);
+        const bill = data.bills.find(b => b.id === t.billId);
+        if (bill) bill.paid = (bill.paid || []).filter(k => k !== t.billKey);
+      }));
+  }
+
+  function editBill(itemId) {
+    const b = data.bills.find(x => x.id === itemId);
+    const paidNow = b && (b.paid || []).includes(C.monthKey(now()));
+    sheet(b ? 'Платёж' : 'Новый платёж', field('Название', 'name', b ? b.name : '', 'placeholder="Аренда" required') +
+      field('Сумма, kr', 'amount', b ? b.amount : '', num) + field('Число месяца', 'day', b ? b.day : 1, 'inputmode="numeric"') +
+      `<label class="tick"><input type="checkbox" name="paid" ${paidNow ? 'checked' : ''}> В этом месяце уже оплачено</label>`,
+      f => {
+        const a = parseNum(f.amount), d = parseNum(f.day);
+        if (!f.name.trim() || !okNum(a) || !Number.isInteger(d) || d < 1 || d > 31) return fail('Нужны название, сумма и число от 1 до 31');
+        change('Платёж сохранён', () => {
+          let bill = data.bills.find(x => x.id === itemId);
+          if (!bill) data.bills.push(bill = { id: id(), paid: [] });
+          const k = C.monthKey(now());
+          bill.paid = (bill.paid || []).filter(x => x !== k).concat(f.paid ? [k] : []);
+          Object.assign(bill, { name: f.name.trim(), amount: a, day: d });
+        });
+      }, b ? remove('bills', itemId, 'Платёж удалён') : null);
+  }
+
+  function editShift(itemId) {
+    const s = data.shifts.find(x => x.id === itemId);
+    const end = s ? s.end : Math.floor(Date.now() / 300000) * 300000;
+    const start = s ? s.start : end - 3 * 3600000;
+    const amounts = field('Заработок, kr (без чаевых)', 'base', s && C.hasAmount(s) ? s.base : '', num + ' placeholder="впишу позже"') + field('Чаевые, kr', 'tip', s && s.tip ? s.tip : '', num + ' placeholder="0"');
+    const times = field('Начало', 'start', localInput(start), 'type="datetime-local" required') + field('Конец', 'end', localInput(end), 'type="datetime-local" required');
+    sheet(s ? 'Смена' : 'Прошлая смена', s ? amounts + times : times + amounts, f => {
+      const from = new Date(f.start).getTime(), to = new Date(f.end).getTime();
+      const base = parseNum(f.base), tip = parseNum(f.tip) ?? 0;
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return fail('Конец должен быть позже начала');
+      if ((base !== null && !okNum(base)) || !okNum(tip)) return fail('Сумму пиши числом');
+      if (base === null && tip > 0) return fail('Сначала впиши заработок');
+      // Поля времени не хранят секунды: если их не меняли, оставляем исходные.
+      const keep = (value, ts) => s && value === localInput(ts);
+      const row = { id: s ? s.id : id(), start: keep(f.start, start) ? start : from, end: keep(f.end, end) ? end : to, base: base, tip: base === null ? 0 : tip };
+      change('Смена сохранена', () => { data.shifts = data.shifts.filter(x => x.id !== row.id).concat(row); });
+    }, s ? remove('shifts', itemId, 'Смена удалена') : null);
+    if (s && !C.hasAmount(s)) setTimeout(() => $('#sheet input[name=base]')?.focus(), 50);
+  }
+
+  function settings() {
+    const s = data.settings;
+    sheet('Настройки', field('Откладывать в месяц, kr', 'saveMonthly', s.saveMonthly, num) +
+      '<h3>Налоги Wolt</h3>' + field('AM-bidrag, %', 'amPercent', s.amPercent, num) + field('A-skat (trækprocent), %', 'aSkatPercent', s.aSkatPercent, num) +
+      field('Fradrag в месяц, kr', 'fradragMonthly', s.fradragMonthly, num) + field('Fradrag занят другой работой, kr', 'fradragUsedOther', s.fradragUsedOther, num) +
+      (data.habits.length ? '<h3>Привычки</h3>' + data.habits.map(h => `<p class="kv"><span>${esc(h.title)}</span><button type="button" class="link danger" data-a="del-habit" data-id="${esc(h.id)}">убрать</button></p>`).join('') : '') +
+      `<h3>Данные</h3><p class="note">Всё хранится только на этом телефоне. Раз в неделю сохраняй копию.</p>
+       <button type="button" class="btn" data-a="backup">Сохранить копию</button>
+       <label class="btn">Восстановить копию<input type="file" id="restore" accept=".json,application/json" hidden></label>`,
+      f => {
+        const next = {};
+        for (const k in s) {
+          const v = parseNum(f[k]) ?? 0;
+          if (!okNum(v) || (k.endsWith('Percent') && v > 100)) return fail('Проверь числа (проценты — от 0 до 100)');
+          next[k] = v;
+        }
+        change('Настройки сохранены', () => { data.settings = next; });
+      });
+  }
+
+  async function backup() {
+    const name = 'planner-' + today() + '.json';
+    const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // Принимает копию планера или копию из WoltPartner-Helper (тогда переносит только смены и налоги).
+  function restore(file) {
+    file.text().then(text => {
+      const raw = JSON.parse(text);
+      if (raw && raw.app === 'wolt-courier-dk' && Array.isArray(raw.sessions)) {
+        const known = new Set(data.shifts.map(s => s.id));
+        const add = raw.sessions.filter(s => s && Number(s.start) > 0 && Number(s.end) >= Number(s.start) && !known.has(s.id))
+          .map(s => ({ id: s.id || id(), start: Number(s.start), end: Number(s.end), base: s.base === null || s.base === undefined ? null : Number(s.base), tip: Number(s.tip) || 0 }));
+        closeSheet();
+        change('Перенесено смен: ' + add.length, () => { data.shifts = data.shifts.concat(add); data.settings = normalize({ settings: Object.assign({}, data.settings, raw.settings) }).settings; });
+      } else if (raw && raw.v === 1 && Array.isArray(raw.tasks)) {
+        closeSheet();
+        loadFailed = false;
+        change('Копия восстановлена', () => { data = normalize(raw); });
+      } else fail('Это не копия планера');
+    }).catch(() => fail('Файл не читается'));
+  }
+
+  /* ---------- Быстрый ввод ---------- */
+
+  const input = $('#quick'), preview = $('#preview');
+  function updatePreview() {
+    const p = C.parseQuick(input.value, now(), forced);
+    if (!p) { preview.hidden = true; return; }
+    const label = p.kind === 'task' ? `☐ Дело · ${niceDate(p.date)}${p.time ? ' ' + p.time : ''}`
+      : p.kind === 'habit' ? '↻ Каждый день'
+      : p.kind === 'income' ? `↑ Доход ${money2(p.amount)}` : `↓ Расход ${money2(p.amount)} · ${p.category}`;
+    preview.textContent = label + ' — ' + p.title + (p.kind !== 'habit' && /\d/.test(input.value) ? '  ⇄' : '');
+    preview.hidden = false;
+  }
+
+  function addQuick() {
+    const p = C.parseQuick(input.value, now(), forced);
+    if (!p) return;
+    const created = Date.now();
+    const names = { task: 'Дело записано', habit: 'Привычка добавлена', expense: 'Расход записан', income: 'Доход записан' };
+    input.value = ''; forced = null; updatePreview();
+    change(names[p.kind] + (p.kind === 'task' && p.date !== today() ? ' · ' + niceDate(p.date) : ''), () => {
+      if (p.kind === 'task') data.tasks.push({ id: id(), title: p.title, date: p.date, time: p.time, done: null, created });
+      else if (p.kind === 'habit') data.habits.push({ id: id(), title: p.title, last: '' });
+      else data.tx.push({ id: id(), type: p.kind, amount: p.amount, title: p.title, category: p.category, date: p.date, created });
+    });
+  }
+
+  /* ---------- Отрисовка и события ---------- */
+
+  function render() {
+    const n = now();
+    $('#title').textContent = tab === 'today' ? WD[n.getDay()] + ', ' + n.getDate() + ' ' + MONTHS_GEN[n.getMonth()] : tab === 'money' ? 'Деньги' : 'Wolt';
+    $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : viewWolt();
+    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  }
+
+  const actions = {
+    tab: el => { tab = el.dataset.tab; render(); scrollTo(0, 0); },
+    settings, close: closeSheet, backup,
+    delete: () => { const fn = deleteSheet; closeSheet(); fn && fn(); },
+    'del-habit': el => { closeSheet(); change('Привычка убрана', () => { data.habits = data.habits.filter(h => h.id !== el.dataset.id); }); },
+    toggle: el => { const t = data.tasks.find(x => x.id === el.dataset.id); focusSkip = 0; change(t.done ? '' : 'Готово! 🎉', () => { t.done = t.done ? null : Date.now(); data.focusUntil = 0; }); },
+    tomorrow: el => change('Перенесено на завтра', () => { data.tasks.find(x => x.id === el.dataset.id).date = C.dayKey(C.addDays(now(), 1)); data.focusUntil = 0; }),
+    skip: () => { focusSkip++; data.focusUntil = 0; save(); render(); },
+    focus: () => { data.focusUntil = data.focusUntil > Date.now() ? 0 : Date.now() + 600000; save(); render(); },
+    later: () => { showLater = !showLater; render(); },
+    habit: el => { const h = data.habits.find(x => x.id === el.dataset.id); change('', () => { h.last = h.last === today() ? '' : today(); }); },
+    pay: el => change('Оплата записана в расходы', () => {
+      const b = data.bills.find(x => x.id === el.dataset.id);
+      b.paid = (b.paid || []).concat(el.dataset.key);
+      data.tx.push({ id: id(), type: 'expense', amount: b.amount, title: b.name, category: C.guessCategory(b.name), date: today(), created: Date.now(), billId: b.id, billKey: el.dataset.key });
+    }),
+    'edit-task': el => editTask(el.dataset.id), 'edit-tx': el => editTx(el.dataset.id),
+    'edit-bill': el => editBill(el.dataset.id), 'edit-shift': el => editShift(el.dataset.id),
+    month: el => { moneyOffset = Math.min(0, moneyOffset + Number(el.dataset.d)); render(); },
+    period: el => { period = el.dataset.p; periodOffset = 0; render(); },
+    shiftp: el => { periodOffset = Math.min(0, periodOffset + Number(el.dataset.d)); render(); },
+    checkin: () => change('Смена начата', () => { data.active = { start: Date.now() }; }),
+    checkout: () => {
+      const row = { id: id(), start: data.active.start, end: Math.max(Date.now(), data.active.start), base: null, tip: 0 };
+      const before = JSON.stringify(data);
+      change('', () => { data.shifts.push(row); data.active = null; });
+      editShift(row.id);
+      // Случайный Check out должен отменяться: таймер продолжится.
+      toast('Смена завершена', () => { data = JSON.parse(before); save(); render(); });
+    },
+    discard: () => change('Смена отменена', () => { data.active = null; })
+  };
+
+  document.addEventListener('click', e => {
+    if (e.target.id === 'sheet') return closeSheet();
+    const el = e.target.closest('[data-a]');
+    if (el && !el.disabled) actions[el.dataset.a](el);
+  });
+  document.addEventListener('submit', e => {
+    e.preventDefault();
+    if (e.target.id === 'bar') return addQuick();
+    if (submitSheet && submitSheet(Object.fromEntries(new FormData(e.target))) !== false) closeSheet();
+  });
+  document.addEventListener('change', e => { if (e.target.id === 'restore' && e.target.files[0]) restore(e.target.files[0]); });
+  input.addEventListener('input', () => { if (!input.value) forced = null; updatePreview(); });
+  preview.addEventListener('click', () => {
+    if (!/\d/.test(input.value)) return;
+    const order = ['expense', 'income', 'task'];
+    const current = C.parseQuick(input.value, now(), forced).kind;
+    forced = order[(order.indexOf(current) + 1) % 3];
+    updatePreview();
+  });
+
+  let shownDay = today();
+  function tick() {
+    if (today() !== shownDay) { shownDay = today(); focusSkip = 0; render(); }
+    if (data.focusUntil && data.focusUntil <= Date.now()) {
+      data.focusUntil = 0; save(); render(); toast('10 минут прошло. Ты молодец — продолжай или отдохни.');
+    }
+    document.querySelectorAll('[data-timer]').forEach(el => {
+      el.textContent = clock(el.dataset.timer === 'focus' ? data.focusUntil - Date.now() : data.active ? Date.now() - data.active.start : 0);
+    });
+  }
+
+  render();
+  if (loadFailed) toast('Не удалось прочитать данные. Восстанови копию в настройках.');
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+})();
