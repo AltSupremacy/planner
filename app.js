@@ -49,7 +49,7 @@
     if (stored) data = normalize(JSON.parse(stored));
   } catch (e) { loadFailed = true; }
 
-  let tab = 'today', day = today(), who = 'me', forced = null, rev = 0, syncing = false, syncError = '', syncTimer, moneyOffset = 0, period = 'week', periodOffset = 0;
+  let tab = 'today', day = today(), who = 'me', mode = 'task', rev = 0, syncing = false, syncError = '', syncTimer, moneyOffset = 0, period = 'week', periodOffset = 0;
 
   function save() {
     // Если старые данные не прочитались, не затираем их пустыми.
@@ -120,9 +120,9 @@
   const REPEAT = { day: 'каждый день', week: 'каждую неделю', month: 'каждый месяц' };
 
   function taskRow(t, showDate) {
-    const meta = [showDate && t.date ? niceDate(t.date) : '', t.repeat ? '↻ ' + REPEAT[t.repeat] : '', t.shared ? '👥 общее' : '', readOnly(t) && data.friends.length > 1 ? friendName(t.owner) : ''].filter(Boolean).join(' · ');
+    const meta = [showDate && t.date ? niceDate(t.date) : '', t.repeat ? '↻ ' + REPEAT[t.repeat] : '', t.shared ? 'общее' : '', readOnly(t) && data.friends.length > 1 ? friendName(t.owner) : ''].filter(Boolean).join(' · ');
     const late = !t.done && t.date === today() && t.time && t.time < hm(Date.now());
-    return `<li class="${t.done ? 'done' : ''}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово" ${readOnly(t) ? 'disabled' : ''}></button>
+    return `<li class="${t.done ? 'done ' : ''}${t.shared ? 'c-shared' : t.owner ? 'c-friend' : 'c-mine'}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово" ${readOnly(t) ? 'disabled' : ''}></button>
       <button class="grow" data-a="edit-task" data-id="${esc(t.id)}" ${readOnly(t) ? 'disabled' : ''}><span class="title">${t.important ? '<em class="bang">!</em> ' : ''}${esc(t.title)}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</button>
       ${t.time ? `<span class="time ${late ? 'late' : ''}">${esc(t.time)}</span>` : ''}</li>`;
   }
@@ -140,7 +140,7 @@
 
     if (data.friends.length) {
       const name = data.friends.length === 1 ? data.friends[0].name : 'Друзья';
-      h = `<div class="seg three">${[['me', 'Мои'], ['friend', name], ['shared', 'Общие']].map(x => `<button class="${who === x[0] ? 'on' : ''}" data-a="who" data-who="${x[0]}">${esc(x[1])}</button>`).join('')}</div>` + h;
+      h = `<div class="seg three">${[['me', 'Мои'], ['friend', name], ['shared', 'Общие']].map(x => `<button class="c-${x[0] === 'me' ? 'mine' : x[0]} ${who === x[0] ? 'on' : ''}" data-a="who" data-who="${x[0]}">${esc(x[1])}</button>`).join('')}</div>` + h;
     }
     if (syncError) h += `<button class="strip bad" data-a="settings"><span>⚠︎ ${esc(syncError)}. Всё сохранено на телефоне</span></button>`;
 
@@ -264,6 +264,22 @@
     return h;
   }
 
+  /* ---------- Мы: аккаунт и друг ---------- */
+
+  function viewUs() {
+    const session = S.session();
+    if (!session) return `<div class="card hero"><h2>Планер на двоих</h2><p class="note">Войди, чтобы добавить друга, видеть дела друг друга и общий заработок.</p>
+      <button class="btn primary" data-a="auth">Войти или зарегистрироваться</button></div>`;
+    let h = `<div class="card me"><span class="avatar">${esc(((data.me && data.me.name) || '?')[0])}</span><span><b>${esc(data.me ? data.me.name : 'Загружаю…')}</b><small>${esc(session.user.email)}</small></span></div>`;
+    if (syncError) h += `<div class="card warn">${esc(syncError)}</div>`;
+    h += data.friends.map(f => `<div class="card me friend"><span class="avatar">${esc(f.name[0])}</span><span><b>${esc(f.name)}</b><small>в связке с тобой</small></span>
+      <button class="link danger" data-a="del-friend" data-id="${esc(f.id)}">отключить</button></div>`).join('');
+    if (data.me) h += `<h3>Твой код для друга</h3><div class="card hero"><p class="code">${esc(data.me.code)}</p><button class="btn" data-a="copy">Скопировать</button></div>`;
+    h += `<h3>Добавить друга</h3><div class="card"><input id="friend-code" placeholder="Код друга" autocapitalize="characters" autocomplete="off">
+      <button class="btn primary" data-a="add-friend">Добавить</button></div><button class="link danger" data-a="logout">Выйти из аккаунта</button>`;
+    return h;
+  }
+
   /* ---------- Листы редактирования ---------- */
 
   const field = (label, name, value, extra = '') => `<label><span>${label}</span><input name="${name}" value="${esc(value)}" ${extra}></label>`;
@@ -281,7 +297,7 @@
     $('#sheet').hidden = false;
   }
   const closeSheet = () => { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; };
-  const fail = text => { const e = $('#sheet .error'); e.textContent = text; e.hidden = false; return false; };
+  const fail = text => { const e = $('#sheet .error'); if (!e) { toast(text); return false; } e.textContent = text; e.hidden = false; return false; };
   const remove = (list, itemId, message) => () => change(message, () => { data[list] = data[list].filter(x => x.id !== itemId); });
 
   function editTask(itemId) {
@@ -389,19 +405,9 @@
     }
   }
 
-  function account() {
-    const session = S.session();
-    if (!session) return '<h3>Аккаунт и друг</h3><button type="button" class="btn primary" data-a="auth">Войти или зарегистрироваться</button>';
-    return `<h3>Аккаунт</h3><p class="note">${esc(data.me ? data.me.name : '')} · ${esc(session.user.email)}${syncError ? '<br>⚠︎ ' + esc(syncError) : ''}</p>` +
-      (data.me ? `<p class="note">Твой код для друга:</p><p class="code">${esc(data.me.code)}</p>` : '') +
-      data.friends.map(f => `<p class="kv"><span>👥 ${esc(f.name)}</span><button type="button" class="link danger" data-a="del-friend" data-id="${esc(f.id)}">отключить</button></p>`).join('') +
-      field('Код друга', 'code', '', 'autocapitalize="characters" autocomplete="off"') + '<button type="button" class="btn" data-a="add-friend">Добавить друга</button>' +
-      '<button type="button" class="link" data-a="logout">Выйти из аккаунта</button>';
-  }
-
   function settings() {
     const s = data.settings;
-    sheet('Настройки', account() + field('Откладывать в месяц, kr', 'saveMonthly', s.saveMonthly, num) +
+    sheet('Настройки', field('Откладывать в месяц, kr', 'saveMonthly', s.saveMonthly, num) +
       '<h3>Налоги Wolt</h3>' + field('AM-bidrag, %', 'amPercent', s.amPercent, num) + field('A-skat (trækprocent), %', 'aSkatPercent', s.aSkatPercent, num) +
       field('Fradrag в месяц, kr', 'fradragMonthly', s.fradragMonthly, num) + field('Fradrag занят другой работой, kr', 'fradragUsedOther', s.fradragUsedOther, num) +
       (data.habits.length ? '<h3>Привычки</h3>' + data.habits.map(h => `<p class="kv"><span>${esc(h.title)}</span><button type="button" class="link danger" data-a="del-habit" data-id="${esc(h.id)}">убрать</button></p>`).join('') : '') +
@@ -449,30 +455,64 @@
     }).catch(() => fail('Файл не читается'));
   }
 
+  let pad = null;
+  function drawPad() {
+    ['base', 'tip'].forEach(k => {
+      const el = $(`#sheet [data-k="${k}"]`);
+      el.classList.toggle('on', pad.field === k);
+      el.querySelector('b').textContent = (pad[k] || '0') + ' kr';
+    });
+  }
+  function payPad(shiftId) {
+    pad = { id: shiftId, field: 'base', base: '', tip: '' };
+    const box = (k, label) => `<button type="button" class="amount" data-a="pad-field" data-k="${k}"><small>${label}</small><b></b></button>`;
+    sheet('Сколько заработано?', `<div class="grid">${box('base', 'Заработок')}${box('tip', 'Чаевые')}</div><div class="keys">` +
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', '⌫'].map(k => `<button type="button" data-a="key" data-key="${k}">${k}</button>`).join('') +
+      '</div><button class="btn primary big">Готово</button><button type="button" class="link" data-a="close">Впишу позже</button>', () => {
+      const base = parseNum(pad.base), tip = parseNum(pad.tip) ?? 0;
+      if (base === null) return fail('Впиши заработок или нажми «Впишу позже»');
+      change('Смена сохранена', () => Object.assign(data.shifts.find(x => x.id === pad.id), { base, tip }));
+    });
+    // Общую кнопку «Сохранить» убираем: здесь своя «Готово».
+    const buttons = $('#sheet').querySelectorAll('button.btn.primary');
+    buttons[buttons.length - 1].remove();
+    drawPad();
+  }
+
   /* ---------- Быстрый ввод ---------- */
 
-  const input = $('#quick'), preview = $('#preview');
+  const input = $('#quick'), preview = $('#preview'), modes = $('#modes');
+  const HINTS = { task: 'Что сделать? завтра в 10…', expense: 'Сумма и на что: 35 кофе', income: 'Сумма и откуда: 1200 велик' };
+  function setMode(next) {
+    mode = next;
+    input.placeholder = HINTS[mode];
+    modes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    updatePreview();
+  }
   function quick() {
-    const p = C.parseQuick(input.value, now(), forced);
+    const habit = mode === 'task' && /^\s*(каждый день|ежедневно)\s/i.test(input.value);
+    const p = C.parseQuick(input.value, now(), habit ? null : mode);
     if (p && p.kind === 'task' && tab === 'today' && p.date === today() && !/сегодня/i.test(input.value)) p.date = day;
     return p;
   }
+  // Расход или доход без суммы не превращаем молча в дело.
+  const noAmount = p => mode !== 'task' && p.kind === 'task';
   function updatePreview() {
     const p = quick();
     if (!p) { preview.hidden = true; return; }
-    const label = p.kind === 'task' ? `☐ Дело · ${niceDate(p.date)}${p.time ? ' ' + p.time : ''}`
-      : p.kind === 'habit' ? '↻ Каждый день'
-      : p.kind === 'income' ? `↑ Доход ${money2(p.amount)}` : `↓ Расход ${money2(p.amount)} · ${p.category}`;
-    preview.textContent = label + ' — ' + p.title + (p.kind !== 'habit' && /\d/.test(input.value) ? '  ⇄' : '');
+    preview.textContent = noAmount(p) ? 'Впиши сумму'
+      : p.kind === 'task' ? `Дело · ${niceDate(p.date)}${p.time ? ' ' + p.time : ''} — ${p.title}`
+      : p.kind === 'habit' ? `Каждый день — ${p.title}`
+      : `${p.kind === 'income' ? 'Доход' : 'Расход'} ${money2(p.amount)} — ${p.title}`;
     preview.hidden = false;
   }
 
   function addQuick() {
     const p = quick();
-    if (!p) return;
+    if (!p || noAmount(p)) { input.focus(); return updatePreview(); }
     const created = Date.now();
     const names = { task: 'Дело записано', habit: 'Привычка добавлена', expense: 'Расход записан', income: 'Доход записан' };
-    input.value = ''; forced = null; updatePreview();
+    input.value = ''; updatePreview();
     if (who === 'friend') who = 'me';
     change(names[p.kind] + (p.kind === 'task' && p.date !== day ? ' · ' + niceDate(p.date) : ''), () => {
       if (p.kind === 'task') data.tasks.push({ id: id(), title: p.title, date: p.date, time: p.time, done: null, created, shared: who === 'shared' && tab === 'today' });
@@ -484,15 +524,18 @@
   /* ---------- Отрисовка и события ---------- */
 
   function render() {
+    const typing = document.activeElement && document.activeElement.id === 'friend-code';
+    if (tab === 'us' && typing && document.activeElement.value) return;
     const n = now();
     const shown = new Date(day + 'T12:00');
-    $('#title').textContent = tab === 'today' ? (day === today() ? 'Сегодня, ' : WD[shown.getDay()] + ', ') + shown.getDate() + ' ' + MONTHS_GEN[shown.getMonth()] : tab === 'money' ? 'Деньги' : 'Wolt';
-    $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : viewWolt();
+    $('#title').textContent = tab === 'today' ? (day === today() ? 'Сегодня, ' : WD[shown.getDay()] + ', ') + shown.getDate() + ' ' + MONTHS_GEN[shown.getMonth()] : tab === 'money' ? 'Деньги' : tab === 'us' ? 'Мы' : 'Wolt';
+    $('.dock').classList.toggle('no-input', tab === 'us' || tab === 'wolt');
+    $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : tab === 'us' ? viewUs() : viewWolt();
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   }
 
   const actions = {
-    tab: el => { tab = el.dataset.tab; day = today(); render(); scrollTo(0, 0); },
+    tab: el => { tab = el.dataset.tab; day = today(); setMode(tab === 'money' ? 'expense' : 'task'); render(); scrollTo(0, 0); },
     settings, auth: authSheet, close: closeSheet, backup,
     delete: () => { const fn = deleteSheet; closeSheet(); fn && fn(); },
     'del-habit': el => { closeSheet(); change('Привычка убрана', () => { data.habits = data.habits.filter(h => h.id !== el.dataset.id); }); },
@@ -517,14 +560,22 @@
     'new-task': () => editTask(null),
     who: el => { who = el.dataset.who; render(); },
     register: () => auth(true),
+    'pad-field': el => { pad.field = el.dataset.k; drawPad(); },
+    key: el => {
+      const k = el.dataset.key, old = pad[pad.field];
+      const next = k === '⌫' ? old.slice(0, -1) : old + k;
+      if (k === '⌫' || /^\d{0,6}(,\d{0,2})?$/.test(next)) pad[pad.field] = next;
+      drawPad();
+    },
+    copy: () => navigator.clipboard.writeText(data.me.code).then(() => toast('Код скопирован'), () => toast('Выдели код пальцем и скопируй')),
     'add-friend': async () => {
-      const code = $('#sheet input[name=code]').value.trim();
+      const code = $('#friend-code').value.trim();
       if (!code) return fail('Впиши код друга');
-      try { const name = await S.addFriend(code); closeSheet(); await syncNow(); render(); toast('Теперь вы в связке: ' + (name || 'друг')); }
+      try { const name = await S.addFriend(code); $('#friend-code').value = ''; await syncNow(); render(); toast('Теперь вы в связке: ' + (name || 'друг')); }
       catch (e) { fail(e.message); }
     },
     'del-friend': async el => {
-      try { await S.removeFriend(el.dataset.id); who = 'me'; closeSheet(); await syncNow(); toast('Друг отключён'); }
+      try { await S.removeFriend(el.dataset.id); who = 'me'; await syncNow(); toast('Друг отключён'); }
       catch (e) { fail(e.message); }
     },
     logout: async () => {
@@ -551,7 +602,7 @@
       const row = { id: id(), start: data.active.start, end: Math.max(Date.now(), data.active.start), base: null, tip: 0 };
       const before = JSON.stringify(data);
       change('', () => { data.shifts.push(row); data.active = null; });
-      editShift(row.id);
+      payPad(row.id);
       // Случайный Check out должен отменяться: таймер продолжится.
       toast('Смена завершена', () => { data = JSON.parse(before); save(); render(); });
     },
@@ -569,14 +620,8 @@
     if (submitSheet && submitSheet(Object.fromEntries(new FormData(e.target))) !== false) closeSheet();
   });
   document.addEventListener('change', e => { if (e.target.id === 'restore' && e.target.files[0]) restore(e.target.files[0]); });
-  input.addEventListener('input', () => { if (!input.value) forced = null; updatePreview(); });
-  preview.addEventListener('click', () => {
-    if (!/\d/.test(input.value)) return;
-    const order = ['expense', 'income', 'task'];
-    const current = C.parseQuick(input.value, now(), forced).kind;
-    forced = order[(order.indexOf(current) + 1) % 3];
-    updatePreview();
-  });
+  input.addEventListener('input', updatePreview);
+  modes.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { setMode(b.dataset.mode); input.focus(); } });
 
   let shownDay = today();
   function tick() {
@@ -586,6 +631,7 @@
     });
   }
 
+  setMode('task');
   render();
   syncNow();
   setInterval(() => { if (!document.hidden) syncNow(); }, 20000);
