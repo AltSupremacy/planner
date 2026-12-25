@@ -1,5 +1,5 @@
 // Офлайн: сначала сеть (чтобы обновления приходили сразу), без сети — из кеша.
-const CACHE = 'planner-v1';
+const CACHE = 'planner-v2';
 const FILES = ['./', './index.html', './core.js', './app.js', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()

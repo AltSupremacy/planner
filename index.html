@@ -23,7 +23,7 @@ button{background:none;border:0;padding:0;cursor:pointer}
 button:disabled{opacity:.3}
 header,main{max-width:560px;margin:0 auto;padding:0 16px}
 header{display:flex;justify-content:space-between;align-items:center;padding-top:calc(12px + env(safe-area-inset-top))}
-h1{font-size:28px;margin:0}
+h1{font-size:24px;margin:0}
 h1::first-letter{text-transform:uppercase}
 header button{font-size:24px;width:44px;height:44px;color:var(--muted)}
 main{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
@@ -36,8 +36,6 @@ i{color:var(--accent);font-style:normal}
 .hero{text-align:center}
 .hero b{display:block;font-size:40px;line-height:1.2;font-variant-numeric:tabular-nums}
 .hero.bad b{color:var(--bad)}
-.focus{text-align:center;border:2px solid var(--accent);padding:18px 14px}
-.focus h2{font-size:26px;overflow-wrap:anywhere}
 .live,.warn{color:var(--plus);font-weight:600}
 .live b{float:right}
 .warn{color:var(--warn)}
@@ -51,14 +49,33 @@ i{color:var(--accent);font-style:normal}
 .list li{display:flex;align-items:center;gap:12px;min-height:56px;border-bottom:1px solid var(--soft)}
 .list li:last-child{border:0}
 .grow{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;padding:8px 0}
-.done{text-decoration:line-through;color:var(--muted)}
-.check{width:30px;height:30px;flex:none;border-radius:50%;border:2px solid var(--muted)}
-.check.on{background:var(--plus);border-color:var(--plus)}
-.check.on::after{content:"✓";color:#fff}
+.check{width:28px;height:28px;flex:none;border-radius:8px;border:2px solid var(--muted);position:relative}
+.check::before{content:"";position:absolute;inset:-12px}
+.check.on{background:var(--accent);border-color:var(--accent)}
+.check.on::after{content:"✓";color:#fff;font-weight:800;font-size:18px;line-height:24px;display:block}
+.done .title{text-decoration:line-through;color:var(--muted)}
+.time{font-variant-numeric:tabular-nums;font-weight:600;color:var(--muted);font-size:15px}
+.time.late{color:var(--bad)}
+.bang{color:var(--bad);font-weight:800}
+.week{display:flex;align-items:stretch;gap:2px;margin:6px -8px 4px}
+.week>button{width:22px;color:var(--muted);font-size:22px;flex:none}
+.week .d{flex:1;width:auto;font-size:12px;padding:8px 0 4px;border-radius:12px}
+.week .d b{display:block;font-size:18px;color:var(--text)}
+.week .d.now b{color:var(--accent)}
+.week .d.on{background:var(--accent);color:#fff}
+.week .d.on b{color:#fff}
+.week i{display:block;width:5px;height:5px;margin:2px auto 0;border-radius:5px}
+.week i.dot{background:currentColor}
+.strip{display:flex;justify-content:space-between;align-items:center;width:100%;background:var(--card);border-radius:14px;padding:11px 14px;margin:8px 0;font-size:14px;color:var(--muted)}
+.strip b{font-size:18px;color:var(--text)}
+.strip.bad b{color:var(--bad)}
+.strip.live{color:var(--plus)}
+.progress{margin:14px 4px 0;font-size:13px;color:var(--muted)}
+.progress i{display:block;height:6px;margin-top:6px;border-radius:6px;background:var(--soft);overflow:hidden}
+.progress u{display:block;height:100%;background:var(--accent)}
+h3 button{float:right;color:var(--accent);font-size:13px;font-weight:600;text-transform:none;letter-spacing:0}
+.add{display:block;width:100%;min-height:48px;border:2px dashed var(--soft);border-radius:14px;color:var(--accent);font-weight:700;margin:10px 0}
 .chip{background:var(--accent);color:#fff;border-radius:99px;padding:9px 16px;font-weight:600}
-.habits{display:flex;flex-wrap:wrap;gap:8px}
-.habit{background:var(--card);border-radius:99px;padding:12px 18px;font-weight:600}
-.habit.on{background:var(--plus);color:#fff}
 .link{display:block;margin:6px auto;color:var(--accent);font-weight:600;min-height:44px;padding:8px 12px}
 .danger{color:var(--bad)}
 .empty{text-align:center;color:var(--muted);padding:24px 8px;line-height:1.9}
@@ -89,7 +106,7 @@ nav button.on{color:var(--accent)}
 .head{display:flex;justify-content:space-between;align-items:center}
 .head button{font-size:30px;width:44px;height:44px;color:var(--muted)}
 label>span{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-#sheet input:not([type=checkbox]){display:block;width:100%;min-width:0;height:48px;border-radius:12px;border:1px solid var(--soft);background:var(--card);padding:0 12px;font-size:17px;-webkit-appearance:none;appearance:none}
+#sheet select,#sheet input:not([type=checkbox]){display:block;width:100%;min-width:0;height:48px;border-radius:12px;border:1px solid var(--soft);background:var(--card);padding:0 12px;font-size:17px;-webkit-appearance:none;appearance:none}
 .tick{display:block;margin-top:14px}
 .tick input{width:20px;height:20px;vertical-align:-4px}
 .error{color:var(--bad)}
@@ -109,7 +126,7 @@ label>span{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     <button aria-label="Добавить">+</button>
   </form>
   <nav>
-    <button data-a="tab" data-tab="today">☑︎ Сегодня</button>
+    <button data-a="tab" data-tab="today">☑︎ Планер</button>
     <button data-a="tab" data-tab="money">◔ Деньги</button>
     <button data-a="tab" data-tab="wolt">▶︎ Wolt</button>
   </nav>

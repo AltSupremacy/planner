@@ -26,7 +26,7 @@
 
   /* ---------- Данные ---------- */
 
-  const blank = () => ({ v: 1, tasks: [], habits: [], tx: [], bills: [], shifts: [], active: null, focusUntil: 0,
+  const blank = () => ({ v: 1, tasks: [], habits: [], tx: [], bills: [], shifts: [], active: null,
     settings: Object.assign({ saveMonthly: 0 }, C.DEFAULT_TAX) });
 
   function normalize(raw) {
@@ -34,7 +34,6 @@
     if (!raw || typeof raw !== 'object') return d;
     for (const k of ['tasks', 'habits', 'tx', 'bills', 'shifts']) if (Array.isArray(raw[k])) d[k] = raw[k].filter(x => x && typeof x === 'object');
     d.active = raw.active && Number(raw.active.start) > 0 ? { start: Number(raw.active.start) } : null;
-    d.focusUntil = Number(raw.focusUntil) || 0;
     for (const k in d.settings) {
       const n = Number(raw.settings && raw.settings[k]);
       if (raw.settings && raw.settings[k] !== undefined && Number.isFinite(n) && n >= 0) d.settings[k] = n;
@@ -49,7 +48,7 @@
     if (stored) data = normalize(JSON.parse(stored));
   } catch (e) { loadFailed = true; }
 
-  let tab = 'today', forced = null, focusSkip = 0, moneyOffset = 0, period = 'week', periodOffset = 0, showLater = false;
+  let tab = 'today', day = today(), forced = null, moneyOffset = 0, period = 'week', periodOffset = 0;
 
   function save() {
     // Если старые данные не прочитались, не затираем их пустыми.
@@ -80,60 +79,55 @@
   /* ---------- Сегодня ---------- */
 
   const openTasks = () => data.tasks.filter(t => !t.done);
-  const dueNow = () => openTasks().filter(t => t.date && t.date <= today())
-    .sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || a.created - b.created);
+  const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99') || (b.important ? 1 : 0) - (a.important ? 1 : 0) || a.created - b.created;
+  const REPEAT = { day: 'каждый день', week: 'каждую неделю', month: 'каждый месяц' };
 
-  function taskRow(t) {
-    const meta = [t.date !== today() ? niceDate(t.date) : '', t.time].filter(Boolean).join(' · ');
-    return `<li><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово"></button>
-      <button class="grow ${t.done ? 'done' : ''}" data-a="edit-task" data-id="${esc(t.id)}">${esc(t.title)}${meta && !t.done ? `<small>${esc(meta)}</small>` : ''}</button></li>`;
+  function taskRow(t, showDate) {
+    const meta = [showDate && t.date ? niceDate(t.date) : '', t.repeat ? '↻ ' + REPEAT[t.repeat] : ''].filter(Boolean).join(' · ');
+    const late = !t.done && t.date === today() && t.time && t.time < hm(Date.now());
+    return `<li class="${t.done ? 'done' : ''}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово"></button>
+      <button class="grow" data-a="edit-task" data-id="${esc(t.id)}"><span class="title">${t.important ? '<em class="bang">!</em> ' : ''}${esc(t.title)}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</button>
+      ${t.time ? `<span class="time ${late ? 'late' : ''}">${esc(t.time)}</span>` : ''}</li>`;
   }
 
+  const section = (title, rows, extra = '') => rows.length ? `<h3>${title}${extra}</h3><ul class="card list">${rows.join('')}</ul>` : '';
+
   function viewToday() {
-    const due = dueNow();
+    const isToday = day === today();
+    const monday = C.addDays(new Date(day + 'T12:00'), -((new Date(day + 'T12:00').getDay() + 6) % 7));
+    let h = `<div class="week"><button data-a="week" data-d="-7" aria-label="Прошлая неделя">‹</button>` + [0, 1, 2, 3, 4, 5, 6].map(i => {
+      const d = C.addDays(monday, i), k = C.dayKey(d);
+      return `<button class="d ${k === day ? 'on' : ''} ${k === today() ? 'now' : ''}" data-a="day" data-day="${k}">${WD[d.getDay()]}<b>${d.getDate()}</b><i class="${openTasks().some(t => t.date === k) ? 'dot' : ''}"></i></button>`;
+    }).join('') + `<button data-a="week" data-d="7" aria-label="Следующая неделя">›</button></div>`;
+
     const safe = C.safeToSpend(data, now());
-    let h = '';
+    if (isToday && safe) h += `<button class="strip ${safe.today < 0 ? 'bad' : ''}" data-a="tab" data-tab="money"><span>Можно потратить сегодня</span><b>${money(safe.today)}</b></button>`;
+    if (isToday && data.active) h += `<button class="strip live" data-a="tab" data-tab="wolt"><span>● Смена Wolt идёт</span><b data-timer="shift">${clock(Date.now() - data.active.start)}</b></button>`;
 
-    h += safe
-      ? `<button class="card hero ${safe.today < 0 ? 'bad' : ''}" data-a="tab" data-tab="money"><small>Можно потратить сегодня</small>
-          <b>${money(safe.today)}</b><small>${money(safe.perDay)} в день · до конца месяца ${safe.daysLeft} дн.</small></button>`
-      : `<div class="card hero"><small>Можно потратить сегодня</small><b>—</b><small>Запиши доход (<i>+5000 зп</i>) или смену Wolt</small></div>`;
+    const planned = data.tasks.filter(t => !t.done && t.date === day).sort(byTime);
+    const done = data.tasks.filter(t => t.done && (t.date ? t.date === day : C.dayKey(new Date(t.done)) === day)).sort(byTime);
+    const overdue = isToday ? openTasks().filter(t => t.date && t.date < today()).sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b)) : [];
+    const habitsDone = isToday ? data.habits.filter(x => x.last === today()).length : 0;
+    const total = planned.length + done.length + overdue.length + (isToday ? data.habits.length : 0);
+    const ready = done.length + habitsDone;
+    if (total) h += `<div class="progress"><span>${ready === total ? 'Всё сделано 🎉' : `Сделано ${ready} из ${total}`}</span><i><u style="width:${ready / total * 100}%"></u></i></div>`;
 
-    if (data.active) h += `<button class="card live" data-a="tab" data-tab="wolt">● Смена идёт <b data-timer="shift">${clock(Date.now() - data.active.start)}</b></button>`;
+    h += section('Просрочено', overdue.map(t => taskRow(t, true)), '<button data-a="move-all">всё на сегодня</button>');
+    h += section(isToday ? 'План на сегодня' : 'План · ' + niceDate(day), planned.map(t => taskRow(t)));
+    if (!planned.length && !overdue.length) h += `<div class="empty">На ${isToday ? 'сегодня' : 'этот день'} дел нет</div>`;
+    h += '<button class="add" data-a="new-task">+ Добавить дело</button>';
 
-    if (due.length) {
-      const f = due[focusSkip % due.length];
-      const running = data.focusUntil > Date.now();
-      h += `<div class="card focus"><small>Сейчас одно дело</small><h2>${esc(f.title)}</h2>
-        ${f.time ? `<small>в ${esc(f.time)}</small>` : ''}
-        <button class="btn primary" data-a="toggle" data-id="${esc(f.id)}">✓ Готово</button>
-        <div class="row">
-          <button class="btn" data-a="focus">${running ? `⏱ <span data-timer="focus">${clock(data.focusUntil - Date.now())}</span> · стоп` : '⏱ Начать на 10 мин'}</button>
-          ${due.length > 1 ? '<button class="btn" data-a="skip">Другое</button>' : ''}
-          <button class="btn" data-a="tomorrow" data-id="${esc(f.id)}">→ Завтра</button>
-        </div></div>`;
-    }
+    if (isToday) h += section('Каждый день', data.habits.map(x => {
+      const on = x.last === today();
+      return `<li class="${on ? 'done' : ''}"><button class="check ${on ? 'on' : ''}" data-a="habit" data-id="${esc(x.id)}" aria-label="Готово"></button><button class="grow" data-a="habit" data-id="${esc(x.id)}"><span class="title">${esc(x.title)}</span></button></li>`;
+    }));
 
-    const bills = C.dueBills(data.bills, now(), 3);
-    if (bills.length) h += '<h3>Пора платить</h3><ul class="card list">' + bills.map(x =>
+    if (isToday) h += section('Пора платить', C.dueBills(data.bills, now(), 3).map(x =>
       `<li><span class="grow">${esc(x.bill.name)}<small>${x.inDays < 0 ? 'просрочено' : x.inDays === 0 ? 'сегодня' : 'через ' + x.inDays + ' дн.'} · ${money2(x.bill.amount)}</small></span>
-       <button class="chip" data-a="pay" data-id="${esc(x.bill.id)}" data-key="${x.key}">Оплатил</button></li>`).join('') + '</ul>';
+       <button class="chip" data-a="pay" data-id="${esc(x.bill.id)}" data-key="${x.key}">Оплатил</button></li>`));
 
-    if (data.habits.length) h += '<h3>Каждый день</h3><div class="habits">' + data.habits.map(x =>
-      `<button class="habit ${x.last === today() ? 'on' : ''}" data-a="habit" data-id="${esc(x.id)}">${x.last === today() ? '✓ ' : ''}${esc(x.title)}</button>`).join('') + '</div>';
-
-    const focusId = due.length ? due[focusSkip % due.length].id : null;
-    const rest = due.filter(t => t.id !== focusId);
-    const doneToday = data.tasks.filter(t => t.done && C.dayKey(new Date(t.done)) === today());
-    if (rest.length || doneToday.length) h += `<h3>Ещё сегодня${doneToday.length ? ` <em>сделано ${doneToday.length} 🔥</em>` : ''}</h3><ul class="card list">${rest.concat(doneToday).map(taskRow).join('')}</ul>`;
-
-    const later = openTasks().filter(t => !t.date || t.date > today()).sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
-    if (later.length) h += `<button class="link" data-a="later">${showLater ? 'Скрыть' : 'Позже'} (${later.length})</button>` +
-      (showLater ? '<ul class="card list">' + later.map(taskRow).join('') + '</ul>' : '');
-
-    if (!due.length && !doneToday.length) h += `<div class="empty"><b>Всё чисто.</b><br>Напиши внизу что угодно:<br>
-      <i>позвонить врачу завтра в 10</i> — дело<br><i>кофе 35</i> — расход<br><i>+1200 продал велик</i> — доход<br>
-      <i>каждый день таблетки</i> — привычка<br><i>потом разобрать шкаф</i> — без даты</div>`;
+    h += section('Выполнено', done.map(t => taskRow(t)));
+    h += section('Без даты', openTasks().filter(t => !t.date).sort(byTime).map(t => taskRow(t)));
     return h;
   }
 
@@ -237,13 +231,24 @@
   const remove = (list, itemId, message) => () => change(message, () => { data[list] = data[list].filter(x => x.id !== itemId); });
 
   function editTask(itemId) {
-    const t = data.tasks.find(x => x.id === itemId);
-    if (!t) return;
-    sheet('Дело', field('Что сделать', 'title', t.title, 'required') + field('Когда (пусто — потом)', 'date', t.date || '', 'type="date"') + field('Время', 'time', t.time || '', 'type="time"'),
+    const old = data.tasks.find(x => x.id === itemId);
+    const t = old || { title: '', date: day, time: '', repeat: '', important: false };
+    const options = [['', 'не повторять'], ['day', 'каждый день'], ['week', 'каждую неделю'], ['month', 'каждый месяц']]
+      .map(o => `<option value="${o[0]}" ${(t.repeat || '') === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('');
+    sheet(old ? 'Дело' : 'Новое дело', field('Что сделать', 'title', t.title, 'required') +
+      '<div class="grid">' + field('День', 'date', t.date || '', 'type="date"') + field('Время', 'time', t.time || '', 'type="time"') + '</div>' +
+      `<label><span>Повтор</span><select name="repeat">${options}</select></label>
+       <label class="tick"><input type="checkbox" name="important" ${t.important ? 'checked' : ''}> Важное</label>`,
       f => {
         if (!f.title.trim()) return fail('Напиши, что сделать');
-        change('Сохранено', () => Object.assign(data.tasks.find(x => x.id === itemId), { title: f.title.trim(), date: f.date || null, time: f.time }));
-      }, remove('tasks', itemId, 'Дело удалено'));
+        if (f.repeat && !f.date) return fail('Для повтора выбери день');
+        change(old ? 'Сохранено' : 'Дело записано', () => {
+          let row = data.tasks.find(x => x.id === itemId);
+          if (!row) data.tasks.push(row = { id: id(), done: null, created: Date.now() });
+          Object.assign(row, { title: f.title.trim(), date: f.date || null, time: f.time, repeat: f.repeat, important: !!f.important });
+        });
+      }, old ? remove('tasks', itemId, 'Дело удалено') : null);
+    if (!old) setTimeout(() => $('#sheet input[name=title]')?.focus(), 50);
   }
 
   function editTx(itemId) {
@@ -353,8 +358,13 @@
   /* ---------- Быстрый ввод ---------- */
 
   const input = $('#quick'), preview = $('#preview');
-  function updatePreview() {
+  function quick() {
     const p = C.parseQuick(input.value, now(), forced);
+    if (p && p.kind === 'task' && tab === 'today' && p.date === today() && !/сегодня/i.test(input.value)) p.date = day;
+    return p;
+  }
+  function updatePreview() {
+    const p = quick();
     if (!p) { preview.hidden = true; return; }
     const label = p.kind === 'task' ? `☐ Дело · ${niceDate(p.date)}${p.time ? ' ' + p.time : ''}`
       : p.kind === 'habit' ? '↻ Каждый день'
@@ -364,12 +374,12 @@
   }
 
   function addQuick() {
-    const p = C.parseQuick(input.value, now(), forced);
+    const p = quick();
     if (!p) return;
     const created = Date.now();
     const names = { task: 'Дело записано', habit: 'Привычка добавлена', expense: 'Расход записан', income: 'Доход записан' };
     input.value = ''; forced = null; updatePreview();
-    change(names[p.kind] + (p.kind === 'task' && p.date !== today() ? ' · ' + niceDate(p.date) : ''), () => {
+    change(names[p.kind] + (p.kind === 'task' && p.date !== day ? ' · ' + niceDate(p.date) : ''), () => {
       if (p.kind === 'task') data.tasks.push({ id: id(), title: p.title, date: p.date, time: p.time, done: null, created });
       else if (p.kind === 'habit') data.habits.push({ id: id(), title: p.title, last: '' });
       else data.tx.push({ id: id(), type: p.kind, amount: p.amount, title: p.title, category: p.category, date: p.date, created });
@@ -380,21 +390,33 @@
 
   function render() {
     const n = now();
-    $('#title').textContent = tab === 'today' ? WD[n.getDay()] + ', ' + n.getDate() + ' ' + MONTHS_GEN[n.getMonth()] : tab === 'money' ? 'Деньги' : 'Wolt';
+    const shown = new Date(day + 'T12:00');
+    $('#title').textContent = tab === 'today' ? (day === today() ? 'Сегодня, ' : WD[shown.getDay()] + ', ') + shown.getDate() + ' ' + MONTHS_GEN[shown.getMonth()] : tab === 'money' ? 'Деньги' : 'Wolt';
     $('#view').innerHTML = tab === 'today' ? viewToday() : tab === 'money' ? viewMoney() : viewWolt();
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   }
 
   const actions = {
-    tab: el => { tab = el.dataset.tab; render(); scrollTo(0, 0); },
+    tab: el => { tab = el.dataset.tab; day = today(); render(); scrollTo(0, 0); },
     settings, close: closeSheet, backup,
     delete: () => { const fn = deleteSheet; closeSheet(); fn && fn(); },
     'del-habit': el => { closeSheet(); change('Привычка убрана', () => { data.habits = data.habits.filter(h => h.id !== el.dataset.id); }); },
-    toggle: el => { const t = data.tasks.find(x => x.id === el.dataset.id); focusSkip = 0; change(t.done ? '' : 'Готово! 🎉', () => { t.done = t.done ? null : Date.now(); data.focusUntil = 0; }); },
-    tomorrow: el => change('Перенесено на завтра', () => { data.tasks.find(x => x.id === el.dataset.id).date = C.dayKey(C.addDays(now(), 1)); data.focusUntil = 0; }),
-    skip: () => { focusSkip++; data.focusUntil = 0; save(); render(); },
-    focus: () => { data.focusUntil = data.focusUntil > Date.now() ? 0 : Date.now() + 600000; save(); render(); },
-    later: () => { showLater = !showLater; render(); },
+    toggle: el => {
+      const t = data.tasks.find(x => x.id === el.dataset.id);
+      change('', () => {
+        if (t.done) {
+          t.done = null;
+          data.tasks = data.tasks.filter(x => !(x.from === t.id && !x.done));
+          return;
+        }
+        t.done = Date.now();
+        if (t.repeat && t.date) data.tasks.push(Object.assign({}, t, { id: id(), from: t.id, done: null, date: C.nextDate(t.date, t.repeat, today()), created: Date.now() }));
+      });
+    },
+    day: el => { day = el.dataset.day; render(); },
+    week: el => { day = C.dayKey(C.addDays(new Date(day + 'T12:00'), Number(el.dataset.d))); render(); },
+    'new-task': () => editTask(null),
+    'move-all': () => change('Перенесено на сегодня', () => { openTasks().forEach(t => { if (t.date && t.date < today()) t.date = today(); }); }),
     habit: el => { const h = data.habits.find(x => x.id === el.dataset.id); change('', () => { h.last = h.last === today() ? '' : today(); }); },
     pay: el => change('Оплата записана в расходы', () => {
       const b = data.bills.find(x => x.id === el.dataset.id);
@@ -440,12 +462,9 @@
 
   let shownDay = today();
   function tick() {
-    if (today() !== shownDay) { shownDay = today(); focusSkip = 0; render(); }
-    if (data.focusUntil && data.focusUntil <= Date.now()) {
-      data.focusUntil = 0; save(); render(); toast('10 минут прошло. Ты молодец — продолжай или отдохни.');
-    }
+    if (today() !== shownDay) { if (day === shownDay) day = today(); shownDay = today(); render(); }
     document.querySelectorAll('[data-timer]').forEach(el => {
-      el.textContent = clock(el.dataset.timer === 'focus' ? data.focusUntil - Date.now() : data.active ? Date.now() - data.active.start : 0);
+      el.textContent = clock(data.active ? Date.now() - data.active.start : 0);
     });
   }
 

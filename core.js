@@ -186,7 +186,20 @@
     return { today: round2(free / daysLeft - spentToday), perDay: round2(free / daysLeft), daysLeft: daysLeft };
   }
 
-  const api = { pad, dayKey, addDays, monthKey, daysInMonth, round2, parseQuick, guessCategory,
+  // Следующая дата повтора — всегда в будущем, чтобы не копить пропущенные.
+  function nextDate(key, repeat, today) {
+    const [y, m, d] = key.split('-').map(Number);
+    let next, i = 0;
+    do {
+      i++;
+      next = dayKey(repeat === 'month'
+        ? new Date(y, m - 1 + i, Math.min(d, daysInMonth(y, m - 1 + i)))
+        : new Date(y, m - 1, d + i * (repeat === 'week' ? 7 : 1)));
+    } while (next <= today);
+    return next;
+  }
+
+  const api = { nextDate, pad, dayKey, addDays, monthKey, daysInMonth, round2, parseQuick, guessCategory,
     DEFAULT_TAX, hasAmount, shiftGross, monthTax, periodStats, billDate, dueBills, monthMoney, safeToSpend };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Core = api;
