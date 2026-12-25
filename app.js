@@ -112,7 +112,7 @@
 
   /* ---------- Сегодня ---------- */
 
-  const inView = t => !t.kind && (!data.friends.length || who === 'me' ? !t.owner || t.shared : who === 'friend' ? t.owner && !t.shared : t.shared);
+  const inView = t => !t.kind && (!data.friends.length || who === 'me' ? !t.owner || t.shared : t.shared);
   const openTasks = () => data.tasks.filter(t => !t.done && inView(t));
   const readOnly = t => t.owner && !t.shared;
   const friendName = id => (data.friends.find(f => f.id === id) || {}).name || 'Друг';
@@ -139,8 +139,7 @@
     }).join('') + `<button data-a="week" data-d="7" aria-label="Следующая неделя">›</button></div>`;
 
     if (data.friends.length) {
-      const name = data.friends.length === 1 ? data.friends[0].name : 'Друзья';
-      h = `<div class="seg three">${[['me', 'Мои'], ['friend', name], ['shared', 'Общие']].map(x => `<button class="c-${x[0] === 'me' ? 'mine' : x[0]} ${who === x[0] ? 'on' : ''}" data-a="who" data-who="${x[0]}">${esc(x[1])}</button>`).join('')}</div>` + h;
+      h = `<div class="seg three">${[['me', 'Мои'], ['shared', 'Общие']].map(x => `<button class="c-${x[0] === 'me' ? 'mine' : x[0]} ${who === x[0] ? 'on' : ''}" data-a="who" data-who="${x[0]}">${esc(x[1])}</button>`).join('')}</div>` + h;
     }
     if (syncError) h += `<button class="strip bad" data-a="settings"><span>⚠︎ ${esc(syncError)}. Всё сохранено на телефоне</span></button>`;
 
@@ -303,7 +302,7 @@
 
   function viewUs() {
     const session = S.session();
-    if (!session) return `<div class="card hero"><h2>Планер на двоих</h2><p class="note">Войди, чтобы добавить друга, видеть дела друг друга и общий заработок.</p>
+    if (!session) return `<div class="card hero"><h2>Планер на двоих</h2><p class="note">Войди, чтобы добавить друга, вести общие дела и видеть заработок друг друга.</p>
       <button class="btn primary" data-a="auth">Войти или зарегистрироваться</button></div>`;
     let h = `<div class="card me"><span class="avatar">${esc(((data.me && data.me.name) || '?')[0])}</span><span><b>${esc(data.me ? data.me.name : 'Загружаю…')}</b><small>${esc(session.user.email)}</small></span></div>`;
     if (syncError) h += `<div class="card warn">${esc(syncError)}</div>`;
@@ -323,7 +322,7 @@
 
   function viewGoals() {
     const key = goalMonth(), m = Number(key.slice(5)) - 1;
-    const goals = data.tasks.filter(t => t.kind === 'goal');
+    const goals = data.tasks.filter(t => t.kind === 'goal' && (!t.owner || t.shared));
     const list = goals.filter(t => t.month === key).sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || a.created - b.created);
     const ready = list.filter(t => t.done).length;
     let h = `<div class="nav"><button data-a="goal-month" data-d="-1">‹</button><b>${MONTHS[m]} ${key.slice(0, 4)}</b><button data-a="goal-month" data-d="1">›</button></div>`;
