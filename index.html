@@ -110,6 +110,8 @@ label>span{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 .tick{display:block;margin-top:14px}
 .tick input{width:20px;height:20px;vertical-align:-4px}
 .error{color:var(--bad)}
+.seg.three{grid-template-columns:repeat(3,1fr);margin:4px 0}
+.code{font:700 24px ui-monospace,monospace;letter-spacing:.08em;user-select:all;-webkit-user-select:all;margin:4px 0 8px}
 .note{color:var(--muted);font-size:14px;margin:0}
 #toast{position:fixed;z-index:20;left:16px;right:16px;top:calc(8px + env(safe-area-inset-top));max-width:528px;margin:0 auto;background:var(--text);color:var(--bg);border-radius:14px;padding:12px 16px;display:flex;justify-content:space-between;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.show{opacity:1;pointer-events:auto}
@@ -134,6 +136,7 @@ label>span{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 <div id="sheet" hidden></div>
 <div id="toast" role="status"></div>
 <script src="./core.js"></script>
+<script src="./sync.js"></script>
 <script src="./app.js"></script>
 </body>
 </html>

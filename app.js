@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const C = window.Core;
+  const C = window.Core, S = window.Sync;
   const KEY = 'planner_v1';
   const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
   const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
@@ -26,13 +26,14 @@
 
   /* ---------- Данные ---------- */
 
-  const blank = () => ({ v: 1, tasks: [], habits: [], tx: [], bills: [], shifts: [], active: null,
+  const blank = () => ({ v: 1, tasks: [], habits: [], tx: [], bills: [], shifts: [], active: null, friends: [], friendShifts: [], me: null,
     settings: Object.assign({ saveMonthly: 0 }, C.DEFAULT_TAX) });
 
   function normalize(raw) {
     const d = blank();
     if (!raw || typeof raw !== 'object') return d;
-    for (const k of ['tasks', 'habits', 'tx', 'bills', 'shifts']) if (Array.isArray(raw[k])) d[k] = raw[k].filter(x => x && typeof x === 'object');
+    d.me = raw.me || null;
+    for (const k of ['tasks', 'habits', 'tx', 'bills', 'shifts', 'friends', 'friendShifts']) if (Array.isArray(raw[k])) d[k] = raw[k].filter(x => x && typeof x === 'object');
     d.active = raw.active && Number(raw.active.start) > 0 ? { start: Number(raw.active.start) } : null;
     for (const k in d.settings) {
       const n = Number(raw.settings && raw.settings[k]);
@@ -48,12 +49,45 @@
     if (stored) data = normalize(JSON.parse(stored));
   } catch (e) { loadFailed = true; }
 
-  let tab = 'today', day = today(), forced = null, moneyOffset = 0, period = 'week', periodOffset = 0;
+  let tab = 'today', day = today(), who = 'me', forced = null, rev = 0, syncing = false, syncError = '', syncTimer, moneyOffset = 0, period = 'week', periodOffset = 0;
 
   function save() {
     // Если старые данные не прочитались, не затираем их пустыми.
     if (loadFailed) { toast('Данные повреждены — сохранение отключено. Восстанови копию в настройках.'); return; }
+    rev++;
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('Не удалось сохранить: нет места или приватный режим'); }
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, 800);
+  }
+
+  async function syncNow() {
+    if (!S.session() || syncing || loadFailed) return !S.session();
+    syncing = true;
+    const started = rev, before = JSON.stringify(data);
+    let ok = false;
+    try {
+      const result = await S.sync(JSON.parse(before));
+      // Пока шёл обмен, что-то изменили: не затираем, повторим.
+      if (rev !== started) { syncTimer = setTimeout(syncNow, 800); }
+      else {
+        result.commit();
+        const next = normalize(result.data);
+        if (JSON.stringify(next) !== before) {
+          data = next;
+          try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { /* покажет следующее сохранение */ }
+          // Старое «Отменить» откатило бы и чужие изменения — убираем.
+          $('#toast').classList.remove('show');
+          render();
+        }
+        ok = true;
+      }
+      if (syncError) { syncError = ''; render(); }
+    } catch (e) {
+      const text = e.status === 400 || e.status === 401 ? 'Войди заново в настройках' : 'Нет связи с сервером';
+      if (syncError !== text) { syncError = text; render(); }
+    }
+    syncing = false;
+    return ok;
   }
 
   // Любое изменение можно отменить — поэтому нигде нет вопросов «вы уверены?».
@@ -78,21 +112,25 @@
 
   /* ---------- Сегодня ---------- */
 
-  const openTasks = () => data.tasks.filter(t => !t.done);
+  const inView = t => !data.friends.length || who === 'me' ? !t.owner || t.shared : who === 'friend' ? t.owner && !t.shared : t.shared;
+  const openTasks = () => data.tasks.filter(t => !t.done && inView(t));
+  const readOnly = t => t.owner && !t.shared;
+  const friendName = id => (data.friends.find(f => f.id === id) || {}).name || 'Друг';
   const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99') || (b.important ? 1 : 0) - (a.important ? 1 : 0) || a.created - b.created;
   const REPEAT = { day: 'каждый день', week: 'каждую неделю', month: 'каждый месяц' };
 
   function taskRow(t, showDate) {
-    const meta = [showDate && t.date ? niceDate(t.date) : '', t.repeat ? '↻ ' + REPEAT[t.repeat] : ''].filter(Boolean).join(' · ');
+    const meta = [showDate && t.date ? niceDate(t.date) : '', t.repeat ? '↻ ' + REPEAT[t.repeat] : '', t.shared ? '👥 общее' : '', readOnly(t) && data.friends.length > 1 ? friendName(t.owner) : ''].filter(Boolean).join(' · ');
     const late = !t.done && t.date === today() && t.time && t.time < hm(Date.now());
-    return `<li class="${t.done ? 'done' : ''}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово"></button>
-      <button class="grow" data-a="edit-task" data-id="${esc(t.id)}"><span class="title">${t.important ? '<em class="bang">!</em> ' : ''}${esc(t.title)}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</button>
+    return `<li class="${t.done ? 'done' : ''}"><button class="check ${t.done ? 'on' : ''}" data-a="toggle" data-id="${esc(t.id)}" aria-label="Готово" ${readOnly(t) ? 'disabled' : ''}></button>
+      <button class="grow" data-a="edit-task" data-id="${esc(t.id)}" ${readOnly(t) ? 'disabled' : ''}><span class="title">${t.important ? '<em class="bang">!</em> ' : ''}${esc(t.title)}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</button>
       ${t.time ? `<span class="time ${late ? 'late' : ''}">${esc(t.time)}</span>` : ''}</li>`;
   }
 
   const section = (title, rows, extra = '') => rows.length ? `<h3>${title}${extra}</h3><ul class="card list">${rows.join('')}</ul>` : '';
 
   function viewToday() {
+    const mine = !data.friends.length || who === 'me';
     const isToday = day === today();
     const monday = C.addDays(new Date(day + 'T12:00'), -((new Date(day + 'T12:00').getDay() + 6) % 7));
     let h = `<div class="week"><button data-a="week" data-d="-7" aria-label="Прошлая неделя">‹</button>` + [0, 1, 2, 3, 4, 5, 6].map(i => {
@@ -100,29 +138,35 @@
       return `<button class="d ${k === day ? 'on' : ''} ${k === today() ? 'now' : ''}" data-a="day" data-day="${k}">${WD[d.getDay()]}<b>${d.getDate()}</b><i class="${openTasks().some(t => t.date === k) ? 'dot' : ''}"></i></button>`;
     }).join('') + `<button data-a="week" data-d="7" aria-label="Следующая неделя">›</button></div>`;
 
-    const safe = C.safeToSpend(data, now());
-    if (isToday && safe) h += `<button class="strip ${safe.today < 0 ? 'bad' : ''}" data-a="tab" data-tab="money"><span>Можно потратить сегодня</span><b>${money(safe.today)}</b></button>`;
-    if (isToday && data.active) h += `<button class="strip live" data-a="tab" data-tab="wolt"><span>● Смена Wolt идёт</span><b data-timer="shift">${clock(Date.now() - data.active.start)}</b></button>`;
+    if (data.friends.length) {
+      const name = data.friends.length === 1 ? data.friends[0].name : 'Друзья';
+      h = `<div class="seg three">${[['me', 'Мои'], ['friend', name], ['shared', 'Общие']].map(x => `<button class="${who === x[0] ? 'on' : ''}" data-a="who" data-who="${x[0]}">${esc(x[1])}</button>`).join('')}</div>` + h;
+    }
+    if (syncError) h += `<button class="strip bad" data-a="settings"><span>⚠︎ ${esc(syncError)}. Всё сохранено на телефоне</span></button>`;
 
-    const planned = data.tasks.filter(t => !t.done && t.date === day).sort(byTime);
-    const done = data.tasks.filter(t => t.done && (t.date ? t.date === day : C.dayKey(new Date(t.done)) === day)).sort(byTime);
+    const safe = mine && C.safeToSpend(data, now());
+    if (isToday && safe) h += `<button class="strip ${safe.today < 0 ? 'bad' : ''}" data-a="tab" data-tab="money"><span>Можно потратить сегодня</span><b>${money(safe.today)}</b></button>`;
+    if (isToday && mine && data.active) h += `<button class="strip live" data-a="tab" data-tab="wolt"><span>● Смена Wolt идёт</span><b data-timer="shift">${clock(Date.now() - data.active.start)}</b></button>`;
+
+    const planned = openTasks().filter(t => t.date === day).sort(byTime);
+    const done = data.tasks.filter(t => inView(t) && t.done && (t.date ? t.date === day : C.dayKey(new Date(t.done)) === day)).sort(byTime);
     const overdue = isToday ? openTasks().filter(t => t.date && t.date < today()).sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b)) : [];
-    const habitsDone = isToday ? data.habits.filter(x => x.last === today()).length : 0;
-    const total = planned.length + done.length + overdue.length + (isToday ? data.habits.length : 0);
+    const habitsDone = isToday && mine ? data.habits.filter(x => x.last === today()).length : 0;
+    const total = planned.length + done.length + overdue.length + (isToday && mine ? data.habits.length : 0);
     const ready = done.length + habitsDone;
     if (total) h += `<div class="progress"><span>${ready === total ? 'Всё сделано 🎉' : `Сделано ${ready} из ${total}`}</span><i><u style="width:${ready / total * 100}%"></u></i></div>`;
 
-    h += section('Просрочено', overdue.map(t => taskRow(t, true)), '<button data-a="move-all">всё на сегодня</button>');
+    h += section('Просрочено', overdue.map(t => taskRow(t, true)), who === 'friend' ? '' : '<button data-a="move-all">всё на сегодня</button>');
     h += section(isToday ? 'План на сегодня' : 'План · ' + niceDate(day), planned.map(t => taskRow(t)));
     if (!planned.length && !overdue.length) h += `<div class="empty">На ${isToday ? 'сегодня' : 'этот день'} дел нет</div>`;
-    h += '<button class="add" data-a="new-task">+ Добавить дело</button>';
+    if (who !== 'friend') h += '<button class="add" data-a="new-task">+ Добавить дело</button>';
 
-    if (isToday) h += section('Каждый день', data.habits.map(x => {
+    if (isToday && mine) h += section('Каждый день', data.habits.map(x => {
       const on = x.last === today();
       return `<li class="${on ? 'done' : ''}"><button class="check ${on ? 'on' : ''}" data-a="habit" data-id="${esc(x.id)}" aria-label="Готово"></button><button class="grow" data-a="habit" data-id="${esc(x.id)}"><span class="title">${esc(x.title)}</span></button></li>`;
     }));
 
-    if (isToday) h += section('Пора платить', C.dueBills(data.bills, now(), 3).map(x =>
+    if (isToday && mine) h += section('Пора платить', C.dueBills(data.bills, now(), 3).map(x =>
       `<li><span class="grow">${esc(x.bill.name)}<small>${x.inDays < 0 ? 'просрочено' : x.inDays === 0 ? 'сегодня' : 'через ' + x.inDays + ' дн.'} · ${money2(x.bill.amount)}</small></span>
        <button class="chip" data-a="pay" data-id="${esc(x.bill.id)}" data-key="${x.key}">Оплатил</button></li>`));
 
@@ -202,6 +246,16 @@
         <p class="kv"><span>AM-bidrag</span><span>−${money2(month.am)}</span></p><p class="kv"><span>A-skat</span><span>−${money2(month.aSkat)}</span></p>
         <p class="kv"><span>Fradrag осталось</span><span>${money2(month.fradragLeft)}</span></p></div>`;
 
+    if (data.friends.length) {
+      let total = st.net;
+      const rows = data.friends.map(f => {
+        const other = C.periodStats(data.friendShifts.filter(x => x.owner === f.id), from, to, Object.assign({}, C.DEFAULT_TAX, f.tax));
+        total += other.net;
+        return `<p class="kv"><span>${esc(f.name)} · ${dur(other.ms)}</span><span>${money2(other.net)}</span></p>`;
+      }).join('');
+      h += `<div class="card"><small>Вдвоём за период, чистыми</small><p class="kv"><span>Ты · ${dur(st.ms)}</span><span>${money2(st.net)}</span></p>${rows}<p class="kv"><b>Всего</b><b class="plus">${money2(total)}</b></p></div>`;
+    }
+
     const list = data.shifts.filter(s => s.start >= from.getTime() && s.start < to.getTime()).sort((a, b) => b.start - a.start);
     h += '<h3>Смены</h3><ul class="card list">' + list.map(s =>
       `<li><button class="grow" data-a="edit-shift" data-id="${esc(s.id)}">${esc(niceDate(C.dayKey(new Date(s.start))))}<small>${hm(s.start)}–${hm(s.end)} · ${dur(s.end - s.start)}</small></button>
@@ -232,20 +286,22 @@
 
   function editTask(itemId) {
     const old = data.tasks.find(x => x.id === itemId);
-    const t = old || { title: '', date: day, time: '', repeat: '', important: false };
+    const t = old || { title: '', date: day, time: '', repeat: '', important: false, shared: who === 'shared' };
     const options = [['', 'не повторять'], ['day', 'каждый день'], ['week', 'каждую неделю'], ['month', 'каждый месяц']]
       .map(o => `<option value="${o[0]}" ${(t.repeat || '') === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('');
     sheet(old ? 'Дело' : 'Новое дело', field('Что сделать', 'title', t.title, 'required') +
       '<div class="grid">' + field('День', 'date', t.date || '', 'type="date"') + field('Время', 'time', t.time || '', 'type="time"') + '</div>' +
       `<label><span>Повтор</span><select name="repeat">${options}</select></label>
-       <label class="tick"><input type="checkbox" name="important" ${t.important ? 'checked' : ''}> Важное</label>`,
+       <label class="tick"><input type="checkbox" name="important" ${t.important ? 'checked' : ''}> Важное</label>` +
+      (data.friends.length ? `<label class="tick"><input type="checkbox" name="shared" ${t.shared ? 'checked' : ''} ${t.owner ? 'disabled' : ''}> Общее: друг видит и отмечает</label>` : ''),
       f => {
         if (!f.title.trim()) return fail('Напиши, что сделать');
         if (f.repeat && !f.date) return fail('Для повтора выбери день');
         change(old ? 'Сохранено' : 'Дело записано', () => {
           let row = data.tasks.find(x => x.id === itemId);
           if (!row) data.tasks.push(row = { id: id(), done: null, created: Date.now() });
-          Object.assign(row, { title: f.title.trim(), date: f.date || null, time: f.time, repeat: f.repeat, important: !!f.important });
+          Object.assign(row, { title: f.title.trim(), date: f.date || null, time: f.time, repeat: f.repeat, important: !!f.important,
+            shared: row.owner ? true : data.friends.length ? !!f.shared : !!row.shared });
         });
       }, old ? remove('tasks', itemId, 'Дело удалено') : null);
     if (!old) setTimeout(() => $('#sheet input[name=title]')?.focus(), 50);
@@ -306,13 +362,50 @@
     if (s && !C.hasAmount(s)) setTimeout(() => $('#sheet input[name=base]')?.focus(), 50);
   }
 
+  function authSheet() {
+    sheet('Аккаунт', field('Имя (для новой регистрации)', 'name', '', 'autocomplete="name"') + field('Почта', 'email', '', 'type="email" autocomplete="email" autocapitalize="off"') +
+      field('Пароль (от 8 символов)', 'password', '', 'type="password" autocomplete="current-password"') +
+      '<button class="btn primary">Войти</button><button type="button" class="btn" data-a="register">Создать аккаунт</button>',
+      () => { auth(false); return false; });
+    submitOnly();
+  }
+  // У листа входа свои кнопки: общую «Сохранить» убираем.
+  function submitOnly() { const all = $('#sheet').querySelectorAll('button.btn.primary'); if (all.length > 1) all[all.length - 1].remove(); }
+
+  async function auth(isNew) {
+    const f = Object.fromEntries(new FormData($('#sheet form')));
+    if (!/.+@.+\..+/.test(f.email) || f.password.length < 8) return fail('Нужна почта и пароль от 8 символов');
+    try {
+      if (isNew) {
+        if (!f.name.trim()) return fail('Впиши имя — его увидит друг');
+        if (!await S.signUp(f.email, f.password, f.name.trim())) return fail('Открой письмо и подтверди почту, потом нажми «Войти»');
+      } else await S.signIn(f.email, f.password);
+      closeSheet();
+      await syncNow();
+      render();
+      toast(syncError || 'Ты в аккаунте');
+    } catch (e) {
+      fail(e.message === 'Invalid login credentials' ? 'Неверная почта или пароль' : e.message);
+    }
+  }
+
+  function account() {
+    const session = S.session();
+    if (!session) return '<h3>Аккаунт и друг</h3><button type="button" class="btn primary" data-a="auth">Войти или зарегистрироваться</button>';
+    return `<h3>Аккаунт</h3><p class="note">${esc(data.me ? data.me.name : '')} · ${esc(session.user.email)}${syncError ? '<br>⚠︎ ' + esc(syncError) : ''}</p>` +
+      (data.me ? `<p class="note">Твой код для друга:</p><p class="code">${esc(data.me.code)}</p>` : '') +
+      data.friends.map(f => `<p class="kv"><span>👥 ${esc(f.name)}</span><button type="button" class="link danger" data-a="del-friend" data-id="${esc(f.id)}">отключить</button></p>`).join('') +
+      field('Код друга', 'code', '', 'autocapitalize="characters" autocomplete="off"') + '<button type="button" class="btn" data-a="add-friend">Добавить друга</button>' +
+      '<button type="button" class="link" data-a="logout">Выйти из аккаунта</button>';
+  }
+
   function settings() {
     const s = data.settings;
-    sheet('Настройки', field('Откладывать в месяц, kr', 'saveMonthly', s.saveMonthly, num) +
+    sheet('Настройки', account() + field('Откладывать в месяц, kr', 'saveMonthly', s.saveMonthly, num) +
       '<h3>Налоги Wolt</h3>' + field('AM-bidrag, %', 'amPercent', s.amPercent, num) + field('A-skat (trækprocent), %', 'aSkatPercent', s.aSkatPercent, num) +
       field('Fradrag в месяц, kr', 'fradragMonthly', s.fradragMonthly, num) + field('Fradrag занят другой работой, kr', 'fradragUsedOther', s.fradragUsedOther, num) +
       (data.habits.length ? '<h3>Привычки</h3>' + data.habits.map(h => `<p class="kv"><span>${esc(h.title)}</span><button type="button" class="link danger" data-a="del-habit" data-id="${esc(h.id)}">убрать</button></p>`).join('') : '') +
-      `<h3>Данные</h3><p class="note">Всё хранится только на этом телефоне. Раз в неделю сохраняй копию.</p>
+      `<h3>Данные</h3><p class="note">Копия на всякий случай: без аккаунта всё лежит только на телефоне.</p>
        <button type="button" class="btn" data-a="backup">Сохранить копию</button>
        <label class="btn">Восстановить копию<input type="file" id="restore" accept=".json,application/json" hidden></label>`,
       f => {
@@ -350,7 +443,8 @@
       } else if (raw && raw.v === 1 && Array.isArray(raw.tasks)) {
         closeSheet();
         loadFailed = false;
-        change('Копия восстановлена', () => { data = normalize(raw); });
+        S.reset();
+        change('Копия восстановлена', () => { data = normalize(raw); data.tasks = data.tasks.filter(t => !t.owner); });
       } else fail('Это не копия планера');
     }).catch(() => fail('Файл не читается'));
   }
@@ -379,8 +473,9 @@
     const created = Date.now();
     const names = { task: 'Дело записано', habit: 'Привычка добавлена', expense: 'Расход записан', income: 'Доход записан' };
     input.value = ''; forced = null; updatePreview();
+    if (who === 'friend') who = 'me';
     change(names[p.kind] + (p.kind === 'task' && p.date !== day ? ' · ' + niceDate(p.date) : ''), () => {
-      if (p.kind === 'task') data.tasks.push({ id: id(), title: p.title, date: p.date, time: p.time, done: null, created });
+      if (p.kind === 'task') data.tasks.push({ id: id(), title: p.title, date: p.date, time: p.time, done: null, created, shared: who === 'shared' && tab === 'today' });
       else if (p.kind === 'habit') data.habits.push({ id: id(), title: p.title, last: '' });
       else data.tx.push({ id: id(), type: p.kind, amount: p.amount, title: p.title, category: p.category, date: p.date, created });
     });
@@ -398,7 +493,7 @@
 
   const actions = {
     tab: el => { tab = el.dataset.tab; day = today(); render(); scrollTo(0, 0); },
-    settings, close: closeSheet, backup,
+    settings, auth: authSheet, close: closeSheet, backup,
     delete: () => { const fn = deleteSheet; closeSheet(); fn && fn(); },
     'del-habit': el => { closeSheet(); change('Привычка убрана', () => { data.habits = data.habits.filter(h => h.id !== el.dataset.id); }); },
     toggle: el => {
@@ -410,13 +505,36 @@
           return;
         }
         t.done = Date.now();
-        if (t.repeat && t.date) data.tasks.push(Object.assign({}, t, { id: id(), from: t.id, done: null, date: C.nextDate(t.date, t.repeat, today()), created: Date.now() }));
+        if (t.repeat && t.date) {
+          const next = Object.assign({}, t, { id: id(), from: t.id, done: null, date: C.nextDate(t.date, t.repeat, today()), created: Date.now() });
+          delete next.owner;
+          data.tasks.push(next);
+        }
       });
     },
     day: el => { day = el.dataset.day; render(); },
     week: el => { day = C.dayKey(C.addDays(new Date(day + 'T12:00'), Number(el.dataset.d))); render(); },
     'new-task': () => editTask(null),
-    'move-all': () => change('Перенесено на сегодня', () => { openTasks().forEach(t => { if (t.date && t.date < today()) t.date = today(); }); }),
+    who: el => { who = el.dataset.who; render(); },
+    register: () => auth(true),
+    'add-friend': async () => {
+      const code = $('#sheet input[name=code]').value.trim();
+      if (!code) return fail('Впиши код друга');
+      try { const name = await S.addFriend(code); closeSheet(); await syncNow(); render(); toast('Теперь вы в связке: ' + (name || 'друг')); }
+      catch (e) { fail(e.message); }
+    },
+    'del-friend': async el => {
+      try { await S.removeFriend(el.dataset.id); who = 'me'; closeSheet(); await syncNow(); toast('Друг отключён'); }
+      catch (e) { fail(e.message); }
+    },
+    logout: async () => {
+      if (!await syncNow()) return fail('Сначала нужна связь, иначе несохранённое пропадёт');
+      S.signOut();
+      data = blank(); who = 'me';
+      localStorage.removeItem(KEY);
+      closeSheet(); render(); toast('Вышел. Данные остались в аккаунте');
+    },
+    'move-all': () => change('Перенесено на сегодня', () => { openTasks().forEach(t => { if (!readOnly(t) && t.date && t.date < today()) t.date = today(); }); }),
     habit: el => { const h = data.habits.find(x => x.id === el.dataset.id); change('', () => { h.last = h.last === today() ? '' : today(); }); },
     pay: el => change('Оплата записана в расходы', () => {
       const b = data.bills.find(x => x.id === el.dataset.id);
@@ -469,9 +587,12 @@
   }
 
   render();
+  syncNow();
+  setInterval(() => { if (!document.hidden) syncNow(); }, 20000);
+  window.addEventListener('online', syncNow);
   if (loadFailed) toast('Не удалось прочитать данные. Восстанови копию в настройках.');
   setInterval(tick, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncNow(); } });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 })();
