@@ -11,7 +11,7 @@
     const session = () => read('planner_session');
 
     async function call(path, { method = 'GET', body, token, prefer } = {}) {
-      const headers = { apikey: KEY, 'Content-Type': 'application/json' };
+      const headers = path.startsWith('/functions/') ? {} : { apikey: KEY, 'Content-Type': 'application/json' };
       if (token) headers.Authorization = 'Bearer ' + token;
       if (prefer) headers.Prefer = prefer;
       const res = await fetchFn(URL_BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -121,7 +121,12 @@
       return { data: out, commit: () => write('planner_synced', next) };
     }
 
-    return { session, signIn, signUp, signOut, reset, sync,
+    // Уведомления: открытый ключ отдаёт серверная функция, подписка телефона хранится в базе.
+    const pushKey = async () => (await call('/functions/v1/remind')).key;
+    const savePush = async (sub, tz) => rest('push_subs', { method: 'POST', body: { endpoint: sub.endpoint, owner: session().user.id, sub, tz }, prefer: 'resolution=merge-duplicates' });
+    const dropPush = endpoint => rest('push_subs?endpoint=eq.' + encodeURIComponent(endpoint), { method: 'DELETE' });
+
+    return { pushKey, savePush, dropPush, session, signIn, signUp, signOut, reset, sync,
       addFriend: code => rest('rpc/add_friend', { method: 'POST', body: { friend_code: code } }),
       removeFriend: id => rest('rpc/remove_friend', { method: 'POST', body: { other: id } }) };
   }

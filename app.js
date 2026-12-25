@@ -264,6 +264,41 @@
     return h;
   }
 
+  /* ---------- Уведомления ---------- */
+
+  let pushOn = false;
+  const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const currentSub = async () => canPush ? (await navigator.serviceWorker.ready).pushManager.getSubscription() : null;
+
+  // Подписка уже есть — заново записываем её в базу (могли смениться аккаунт или часовой пояс).
+  async function refreshPush() {
+    try {
+      const sub = await currentSub();
+      if (sub && S.session() && Notification.permission === 'granted') { await S.savePush(sub.toJSON(), zone()); pushOn = true; if (tab === 'us') render(); }
+    } catch (e) { /* повторим при следующем запуске */ }
+  }
+
+  async function enablePush() {
+    if (!canPush) return toast('Открой приложение с иконки на экране «Домой» (iPhone: iOS 16.4+)');
+    try {
+      // Разрешение спрашиваем первым: iPhone даёт это сделать только сразу после нажатия.
+      if (await Notification.requestPermission() !== 'granted') return toast('Разреши уведомления в настройках телефона');
+      const reg = await navigator.serviceWorker.ready;
+      const raw = atob((await S.pushKey()).replace(/-/g, '+').replace(/_/g, '/'));
+      const sub = await reg.pushManager.getSubscription() ||
+        await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, c => c.charCodeAt(0)) });
+      await S.savePush(sub.toJSON(), zone());
+      pushOn = true; render(); toast('Уведомления включены');
+    } catch (e) { toast('Не получилось включить: ' + e.message); }
+  }
+
+  async function disablePush() {
+    const sub = await currentSub();
+    if (sub) { await S.dropPush(sub.endpoint); await sub.unsubscribe(); }
+    pushOn = false;
+  }
+
   /* ---------- Мы: аккаунт и друг ---------- */
 
   function viewUs() {
@@ -272,6 +307,8 @@
       <button class="btn primary" data-a="auth">Войти или зарегистрироваться</button></div>`;
     let h = `<div class="card me"><span class="avatar">${esc(((data.me && data.me.name) || '?')[0])}</span><span><b>${esc(data.me ? data.me.name : 'Загружаю…')}</b><small>${esc(session.user.email)}</small></span></div>`;
     if (syncError) h += `<div class="card warn">${esc(syncError)}</div>`;
+    h += pushOn ? '<div class="card">Напоминания за час включены ✓<button class="link" data-a="push-off">Выключить на этом телефоне</button></div>'
+      : '<button class="btn primary" data-a="push-on">Включить уведомления</button>';
     h += data.friends.map(f => `<div class="card me friend"><span class="avatar">${esc(f.name[0])}</span><span><b>${esc(f.name)}</b><small>в связке с тобой</small></span>
       <button class="link danger" data-a="del-friend" data-id="${esc(f.id)}">отключить</button></div>`).join('');
     if (data.me) h += `<h3>Твой код для друга</h3><div class="card hero"><p class="code">${esc(data.me.code)}</p><button class="btn" data-a="copy">Скопировать</button></div>`;
@@ -463,6 +500,7 @@
       closeSheet();
       await syncNow();
       render();
+      refreshPush();
       toast(syncError || 'Ты в аккаунте');
     } catch (e) {
       fail(e.message === 'Invalid login credentials' ? 'Неверная почта или пароль' : e.message);
@@ -628,6 +666,8 @@
     'carry-goals': () => change('Перенесено на этот месяц', () => { data.tasks.forEach(t => { if (t.kind === 'goal' && !t.done && t.month < goalMonth() && !readOnly(t)) t.month = goalMonth(); }); }),
     who: el => { who = el.dataset.who; render(); },
     register: () => auth(true),
+    'push-on': enablePush,
+    'push-off': async () => { try { await disablePush(); render(); toast('Выключено'); } catch (e) { toast('Нет связи, попробуй ещё раз'); } },
     'pad-field': el => { pad.field = el.dataset.k; drawPad(); },
     key: el => {
       const k = el.dataset.key, old = pad[pad.field];
@@ -648,6 +688,7 @@
     },
     logout: async () => {
       if (!await syncNow()) return fail('Сначала нужна связь, иначе несохранённое пропадёт');
+      try { await disablePush(); } catch (e) { return fail('Нет связи, попробуй ещё раз'); }
       S.signOut();
       data = blank(); who = 'me';
       localStorage.removeItem(KEY);
@@ -708,5 +749,5 @@
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncNow(); } });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(refreshPush).catch(() => {});
 })();
